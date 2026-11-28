@@ -138,28 +138,105 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     static let barHeight: CGFloat = 52
 
     init() {
-        let lineHeight = NSLayoutManager().defaultLineHeight(for: Self.font)
-        let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay)
-        var size = NSSize(width: (75 * Self.charWidth() + 2 * Self.inset + scroller).rounded(),
-                          height: (30 * lineHeight + 2 * 12 + 2 * Self.barHeight).rounded())
-        if let v = NSScreen.main?.visibleFrame { size.width = min(size.width, v.width * 0.9); size.height = min(size.height, v.height * 0.9) }
-        super.init(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 560, height: 610),
+                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
                    backing: .buffered, defer: false)
         title = "TTS"
         isReleasedWhenClosed = false
         isRestorable = false
         delegate = self
         collectionBehavior = [.fullScreenPrimary]
-        minSize = NSSize(width: 480, height: 260)
         tabbingMode = .disallowed
-        center()
-        setFrameAutosaveName("")
         build()
+        applyMinimum()
+        // The person's size and place, kept by AppKit with the system's tiling state (so a tiled half comes back as a
+        // tile and leaving it restores the size from before); first launch gets the default size centred.
+        if !setFrameUsingName("TTS Window") {
+            setFrame(Self.firstFrame(on: screen ?? NSScreen.main, defaultSize: defaultFrameSize(), minimum: minSize), display: false)
+        }
+        fitOnScreen()
+        setFrameAutosaveName("TTS Window")
         restoreSettings()
         Engine.shared.onVoices = { [weak self] in self?.voicesChanged() }
         Engine.shared.loadVoices()
         refreshControls()
         makeFirstResponder(textView)
+    }
+
+    /// A frame that lies within the screen is left alone: macOS's tiled halves reach a few points past visibleFrame
+    /// (into the Dock margin), and AppKit's default clamping trims them on order-in before the window manager puts them back.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        if let s = screen ?? self.screen, s.frame.contains(frameRect) { return frameRect }
+        return super.constrainFrameRect(frameRect, to: screen)
+    }
+
+    private func defaultFrameSize() -> NSSize {
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: Self.font)
+        let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay)
+        let content = NSSize(width: (75 * Self.charWidth() + 2 * Self.inset + scroller).rounded(),
+                             height: (30 * lineHeight + 2 * 12 + 2 * Self.barHeight + 2).rounded())
+        return frameRect(forContentRect: NSRect(origin: .zero, size: content)).size
+    }
+
+    /// The smallest window that holds every control of the top and bottom bars whole without overlapping or clipping,
+    /// plus five lines of text in the middle.
+    private func measuredMinimum() -> NSSize {
+        let m: CGFloat = 20
+        let samplePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        samplePopup.addItem(withTitle: String(format: L("Voice %d"), 10))
+        let voiceWidth = max(voicePopup.fittingSize.width, samplePopup.fittingSize.width)
+        let speedValueWidth = ("0,0×" as NSString).size(withAttributes: [.font: speedValue.font ?? Self.font]).width.rounded(.up) + 2
+        let topWidth = m + voiceWidth + 20 + speedLabel.fittingSize.width + 8 + 140 + 8 + speedValueWidth + m
+
+        let timeFont = timeLabel.font ?? .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize + 1, weight: .regular)
+        let timeWidth = ("0:00:00 / 0:00:00" as NSString).size(withAttributes: [.font: timeFont]).width.rounded(.up)
+        let saveWidth = saveButton.fittingSize.width.rounded(.up)
+        let halfCenter: CGFloat = 18 + 14 + 30
+        let bottomWidth = 2 * (halfCenter + 8 + max(timeWidth, saveWidth) + m)
+
+        let placeholderWidth = (textView.placeholder as NSString).size(withAttributes: [.font: Self.font]).width.rounded(.up) + 2 * Self.inset
+        let contentWidth = max(topWidth, bottomWidth, placeholderWidth).rounded(.up)
+
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: Self.font)
+        let contentHeight = (2 * Self.barHeight + 2 + 5 * lineHeight + 2 * 12).rounded(.up)
+        return frameRect(forContentRect: NSRect(x: 0, y: 0, width: contentWidth, height: contentHeight)).size
+    }
+
+    /// Applies the content-derived minimum, clamped to the current screen's visible area so the window always fits on
+    /// smaller displays.
+    func applyMinimum() {
+        let need = measuredMinimum()
+        let v = (screen ?? NSScreen.main)?.visibleFrame.size ?? need
+        let w = max(200, min(need.width, v.width.rounded(.down)))
+        let h = max(160, min(need.height, v.height.rounded(.down)))
+        minSize = NSSize(width: w, height: h)
+        if frame.width < minSize.width - 0.5 || frame.height < minSize.height - 0.5 { fitOnScreen() }
+    }
+
+    /// Brings an autosaved frame from a larger or rearranged display back into the visible area without disturbing
+    /// frames that already lie on screen (including macOS tiles).
+    func fitOnScreen() {
+        guard let screen = screen ?? NSScreen.main else { return }
+        if screen.frame.contains(frame) && frame.width >= minSize.width - 0.5 && frame.height >= minSize.height - 0.5 { return }
+        let v = screen.visibleFrame
+        var f = frame
+        f.size.width = min(max(f.width, minSize.width), max(v.width, minSize.width))
+        f.size.height = min(max(f.height, minSize.height), max(v.height, minSize.height))
+        f.origin.x = min(max(f.minX, v.minX), max(v.maxX - f.width, v.minX))
+        f.origin.y = min(max(f.minY, v.minY), max(v.maxY - f.height, v.minY))
+        if f != frame { setFrame(f, display: isVisible) }
+    }
+
+    /// First-launch frame: default size clamped to the screen's visible area with an 8 pt margin (never below minimum),
+    /// centred horizontally and placed a third of the way down as NSWindow.center() does.
+    static func firstFrame(on screen: NSScreen?, defaultSize: NSSize, minimum: NSSize) -> NSRect {
+        let v = screen?.visibleFrame ?? NSRect(origin: .zero, size: defaultSize)
+        let margin: CGFloat = 8
+        let w = max(minimum.width, min(defaultSize.width, v.width - 2 * margin))
+        let h = max(minimum.height, min(defaultSize.height, v.height - 2 * margin))
+        let x = (v.midX - w / 2).rounded()
+        let y = (v.minY + (v.height - h) * 2 / 3).rounded()
+        return NSRect(x: x, y: y, width: w, height: h)
     }
 
     // MARK: building
@@ -202,6 +279,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         // speed slider looked like a foreign object in one (the author's remark, 2026-11-09).
         voicePopup.onPress = { [weak self] in self?.showVoices() }
         voicePopup.refusesFirstResponder = true
+        voicePopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         voicePopover.behavior = .transient
         voicePopover.contentViewController = voiceList
         voicePopover.delegate = self
@@ -268,6 +346,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         }
         timeLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize + 1, weight: .regular)
         timeLabel.textColor = .secondaryLabelColor
+        timeLabel.lineBreakMode = .byTruncatingTail
+        timeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
         saveButton.target = self; saveButton.action = #selector(saveMP3)
         saveButton.bezelStyle = .rounded
@@ -840,6 +920,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     func windowDidResize(_ n: Notification) { fitColumn() }
     func windowDidEndLiveResize(_ n: Notification) { fitColumn() }
+    func windowDidChangeScreen(_ n: Notification) { applyMinimum() }
     func windowDidEnterFullScreen(_ n: Notification) { fitColumn() }
     func windowDidExitFullScreen(_ n: Notification) { fitColumn() }
 
