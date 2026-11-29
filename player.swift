@@ -57,7 +57,7 @@ import AVFoundation
         return t + pos.frame
     }
     var now: Int { time(position) }
-    var total: Int { speech.map { s in s.parts.indices.reduce(0) { $0 + s.slot($1) } } ?? 0 }
+    var total: Int { speech?.totalFrames ?? 0 }
 
     // MARK: control
 

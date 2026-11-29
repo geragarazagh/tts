@@ -34,7 +34,7 @@ for b in Sparkle Autoupdate Updater.app/Contents/MacOS/Updater; do
 done
 
 swiftc -O -target arm64-apple-macos$min -module-name TTS -parse-as-library \
-  -I vendor/lame/include -L vendor/lame/lib -F vendor -framework Sparkle \
+  -I vendor/lame/include -L vendor/lame/lib -F vendor -framework Sparkle -licucore \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   -o "$app/Contents/MacOS/TTS" app.swift common.swift window.swift engine.swift speech.swift player.swift \
   text.swift mp3.swift updates.swift voices.swift 2>&1 | grep -E "error" || true

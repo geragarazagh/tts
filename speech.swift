@@ -10,9 +10,14 @@ struct Part {
     let from: Int, to: Int          // UTF-16 range in the text as shown
     let lang: String
     let text: String                // after the text step
+    let length: Int                 // cached UTF-16 length (O(1) on bridged NSString, avoids String.count scans in slot())
     let join: String                // what follows it: "par" (its paragraph ends), "sent" (a sentence ends) or "cut"
                                     // (a sentence over maxPart cut at a comma); `tts` decides (joinOf)
     var paragraphEnd: Bool { join == "par" }
+
+    init(from: Int, to: Int, lang: String, text: String, join: String) {
+        self.from = from; self.to = to; self.lang = lang; self.text = text; self.length = text.utf16.count; self.join = join
+    }
 }
 
 /// The silence after a sentence, in frames at 48 kHz, for one voice at one speed: the voice's own pause between two
@@ -23,11 +28,14 @@ struct Joins: Equatable { let sent: Int, par: Int, cut: Int, measured: Bool }
 /// The text step of a whole text.
 struct Plan {
     let text: String
+    let version: UInt64
     var parts: [Part] = []
     var chars: [String: Int] = [:]  // characters per language
     /// The language most of the text is in: the voice list shows its voices.
     var main: String? { chars.max { $0.value < $1.value }?.key }
     var langs: [String] { chars.keys.sorted { chars[$0]! > chars[$1]! } }
+
+    init(text: String = "", version: UInt64 = 0) { self.text = text; self.version = version }
 }
 
 enum Speed {
@@ -78,11 +86,18 @@ enum Speed {
     private var tries: [Int]
     private let store: PCMFile
     private var poll: Timer?
+    private let usedVoices: Set<String>
+    private(set) var doneCount = 0
+    private var pendingChars: Int
+    private var cachedTotalGap: Int?
 
     init(plan: Plan, voices: [String: String], speed: Double) throws {
         self.plan = plan; self.voices = voices; self.speed = speed
         states = Array(repeating: .none, count: plan.parts.count)
         tries = Array(repeating: 0, count: plan.parts.count)
+        let fallback = voices.values.first ?? ""
+        usedVoices = Set(plan.parts.map { voices[$0.lang] ?? fallback })
+        pendingChars = plan.parts.reduce(0) { $0 + $1.length }
         store = try PCMFile()
     }
 
@@ -92,9 +107,7 @@ enum Speed {
 
     func isDone(_ p: Int) -> Bool { if case .done = states[p] { return true }; return false }
     func isFailed(_ p: Int) -> Bool { if case .failed = states[p] { return true }; return false }
-    var isComplete: Bool { states.indices.allSatisfy { isDone($0) || isFailed($0) } && usedVoices.isSubset(of: measured) }
-    private var usedVoices: Set<String> { Set(parts.indices.map { voice(of: $0) }) }
-    var doneCount: Int { states.indices.filter { isDone($0) || isFailed($0) }.count }
+    var isComplete: Bool { doneCount == parts.count && usedVoices.isSubset(of: measured) }
 
     /// Frames of speech of a part known so far (all of it once done).
     func available(_ p: Int) -> Int {
@@ -116,7 +129,20 @@ enum Speed {
     func slot(_ p: Int) -> Int {
         if case .done(_, let n) = states[p] { return n + gap(after: p) }
         if isFailed(p) { return 0 }
-        return Int(Double(parts[p].text.count) * secondsPerChar * Double(Self.rate)) + gap(after: p)
+        return Int(Double(parts[p].length) * secondsPerChar * Double(Self.rate)) + gap(after: p)
+    }
+
+    private var totalGap: Int {
+        if let g = cachedTotalGap { return g }
+        var sum = 0
+        for p in 0..<max(0, parts.count - 1) where !isFailed(p) { sum += gap(after: p) }
+        cachedTotalGap = sum
+        return sum
+    }
+
+    /// Estimated total length of the speech in frames, O(1) once gaps are cached.
+    var totalFrames: Int {
+        spokenFrames + Int(Double(pendingChars) * secondsPerChar * Double(Self.rate)) + totalGap
     }
 
     /// Seconds of speech per character at this speed, measured on what is spoken (about 0.06 s at 1x: 990
@@ -190,7 +216,7 @@ enum Speed {
         if waiting && running == 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.schedule() }
         }
-        let speaking = states.contains { if case .speaking = $0 { return true }; return false }
+        let speaking = running > 0
         if speaking && poll == nil {
             poll = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.pollAll() } }
         } else if !speaking { poll?.invalidate(); poll = nil }
@@ -199,11 +225,12 @@ enum Speed {
     /// The voices' usual joins, at once from the quick worker: the player needs a pause after the first sentence.
     private func askUsual() {
         for v in usedVoices where joins[v] == nil && !usualAsked.contains(v) {
-            if let j = Engine.shared.knownJoins(voice: v, speed: speed) { joins[v] = j; measured.insert(v); continue }
+            if let j = Engine.shared.knownJoins(voice: v, speed: speed) { joins[v] = j; cachedTotalGap = nil; measured.insert(v); continue }
             usualAsked.insert(v)
             Engine.shared.usualJoins(voice: v, speed: speed) { [weak self] j in
                 guard let self, !self.cancelled, self.joins[v] == nil else { return }   // the measured ones may be there first
                 self.joins[v] = j
+                self.cachedTotalGap = nil
                 self.onChange?()
             }
         }
@@ -212,7 +239,7 @@ enum Speed {
     /// Asks `tts` for the joins of every voice of the text not known yet, each on a free speaker.
     private func measure() {
         for v in usedVoices.sorted() where !measured.contains(v) && !asked.contains(v) {
-            if let j = Engine.shared.knownJoins(voice: v, speed: speed) { joins[v] = j; measured.insert(v); continue }
+            if let j = Engine.shared.knownJoins(voice: v, speed: speed) { joins[v] = j; cachedTotalGap = nil; measured.insert(v); continue }
             // a speaker of its own: the free ones stay for the sentences, so a new voice or speed still starts at once
             guard let w = Engine.shared.speaker(max: concurrency + 2, fresh: true) else {
                 // every speaker busy (another speech's sample): looked at again shortly, since with every sentence
@@ -230,13 +257,14 @@ enum Speed {
                 if last { try? FileManager.default.removeItem(atPath: dir) }
                 guard let self, !self.cancelled else { return }
                 if last { self.measuring.removeAll { $0.worker === w } }
-                if let j, last || self.joins[v] == nil { self.joins[v] = j }
+                if let j, last || self.joins[v] == nil { self.joins[v] = j; self.cachedTotalGap = nil }
                 if last {
                     self.measureTries[v, default: 0] += 1
                     // the speaker died before its answer: asked again, twice; then the usual pause, if it came, stays
                     if j == nil && self.measureTries[v]! < 3 { self.asked.remove(v) } else { self.measured.insert(v) }
                     if self.joins[v] == nil && self.measured.contains(v) {   // not even the usual one: 0.32 s / speed, as before
                         let g = Int(0.32 / self.speed * Double(Self.rate)); self.joins[v] = Joins(sent: g, par: g, cut: g / 2, measured: false)
+                        self.cachedTotalGap = nil
                     }
                 }
                 self.onChange?()
@@ -249,7 +277,7 @@ enum Speed {
     private func measureTexts(_ v: String) -> [[String]] {
         var out: [[String]] = [], cur: [String] = [], n = 0
         for p in parts.indices where voice(of: p) == v {
-            cur.append(parts[p].text); n += parts[p].text.count
+            cur.append(parts[p].text); n += parts[p].length
             if parts[p].paragraphEnd { out.append(cur); cur = [] }
             if n >= Self.measureChars { break }
         }
@@ -266,16 +294,28 @@ enum Speed {
             guard let self, case .speaking(let cur) = self.states[p], cur === r else { r.discard(); return }
             if let err {
                 r.discard()
-                self.states[p] = self.tries[p] < 2 ? .none : .failed(err)
-                if self.tries[p] >= 2 && !self.reported { self.reported = true; self.onError?("«\(self.parts[p].text.prefix(80))»\n\(err)") }
+                if self.tries[p] < 2 {
+                    self.states[p] = .none
+                } else {
+                    self.states[p] = .failed(err)
+                    self.pendingChars -= self.parts[p].length
+                    self.doneCount += 1
+                    self.cachedTotalGap = nil
+                    if !self.reported { self.reported = true; self.onError?("«\(self.parts[p].text.prefix(80))»\n\(err)") }
+                }
             } else {
                 r.finish()
                 do {
                     let off = try self.store.append(r)
-                    self.spokenFrames += r.frames; self.spokenChars += self.parts[p].text.count
+                    self.spokenFrames += r.frames; self.spokenChars += self.parts[p].length
+                    self.pendingChars -= self.parts[p].length
+                    self.doneCount += 1
                     self.states[p] = .done(offset: off, frames: r.frames)
                 } catch {
                     self.states[p] = .failed("\(error)")
+                    self.pendingChars -= self.parts[p].length
+                    self.doneCount += 1
+                    self.cachedTotalGap = nil
                     if !self.reported { self.reported = true; self.onError?("\(error)") }
                 }
                 r.discard()

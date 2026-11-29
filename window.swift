@@ -47,13 +47,14 @@ final class TextView: NSTextView {
     // Pasted Markdown loses its syntax at once. Any other text goes in as a plain string, typed in one go, not by
     // AppKit's paste: that paste turns the bidi embedding and override characters of a plain string (U+202A-U+202E) into
     // nested writing-direction attributes, and on macOS 26 and 27 a run nested deep after a shallower one makes
-    // CoreFoundation's bidi pass trap («Size of noLongerSeeControlChars has exceeded allowed control character limit»),
-    // TextKit 1 and 2 alike, TextEdit too; the many attribute runs also cost minutes of layout on macOS 26 (a 445 000
-    // character paste held the main thread 470 s). Stress matrix 2026-11-27 (two crashes); Copia and Merum met the same
-    // trap and paste the same way. Every character stays as pasted, the controls included.
+    // CoreFoundation's bidi pass trap («Size of noLongerSeeControlChars has exceeded allowed control character limit»).
+    // Bidi control characters (U+202A-U+202E, U+2066-U+2069) are stripped too: invisible to speech synthesis, and
+    // hostile runs trigger layout pathologies in TextKit 1.
     override func paste(_ s: Any?) {
-        guard let t = NSPasteboard.general.string(forType: .string) else { pasteAsPlainText(s); return }
-        insertText(TextImport.looksLikeMarkdown(t) ? TextImport.tidy(TextImport.markdown(t)) : t, replacementRange: selectedRange())
+        guard let raw = NSPasteboard.general.string(forType: .string) else { pasteAsPlainText(s); return }
+        let t = TextImport.stripBidiControls(raw)
+        let out = t.utf16.count <= 200_000 && TextImport.looksLikeMarkdown(t) ? TextImport.tidy(TextImport.markdown(t)) : t
+        insertText(out, replacementRange: selectedRange())
     }
 
     // The same for text dropped or brought by a service: AppKit reads every pasteboard into the text here.
@@ -61,7 +62,7 @@ final class TextView: NSTextView {
         guard [.string, .rtf, .rtfd, .html].contains(type), let t = pb.string(forType: .string) else {
             return super.readSelection(from: pb, type: type)
         }
-        insertText(t, replacementRange: rangeForUserTextChange)
+        insertText(TextImport.stripBidiControls(t), replacementRange: rangeForUserTextChange)
         return true
     }
 
@@ -103,6 +104,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     // The text step of the text as it is now (made while typing stops, so Play starts at once), the voices chosen per
     // language, and the speech being heard.
     private var plan: Plan?
+    private var textVersion: UInt64 = 1
+    private var storageObserver: Any?
     private var planning = false
     private var playWhenPlanned = false
     private var chosen: [String: String] = [:]      // language -> voice id, the person's choices
@@ -256,7 +259,21 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         textView.isIncrementalSearchingEnabled = true
         textView.font = Self.font
         textView.textColor = .textColor
+        textView.defaultParagraphStyle = Direction.ltr
+        textView.typingAttributes[.paragraphStyle] = Direction.ltr
+        textView.layoutManager?.allowsNonContiguousLayout = true
         textView.textContainerInset = NSSize(width: Self.inset, height: 12)
+        storageObserver = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.willProcessEditingNotification, object: nil, queue: nil) { [weak self] note in
+            guard let s = note.object as? NSTextStorage, NSMaxRange(s.editedRange) <= s.length else { return }
+            MainActor.assumeIsolated {
+                if s.editedRange.length > 0, s.editedMask.contains(.editedAttributes) || s.editedMask.contains(.editedCharacters) {
+                    s.removeAttribute(.writingDirection, range: s.editedRange)
+                }
+                guard let self, s === self.textView.textStorage, s.editedMask.contains(.editedCharacters) else { return }
+                Direction.fix(s, around: s.editedRange)
+            }
+        }
         textView.isVerticallyResizable = true
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isHorizontallyResizable = false
@@ -496,7 +513,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     /// The speech in another voice or at another speed: from the start of the sentence being heard. His wish
     /// (2026-11-10): the change is heard at once, and going back a little shows it changed.
     private func restartSpeech() {
-        guard let s = player.speech, s.plan.text == textView.string else { return }
+        guard let s = player.speech, s.plan.version == textVersion else { return }
         guard s.voices != voiceMap || s.speed != speechSpeed else { return }
         let at = player.position.part
         let wasPlaying = player.isPlaying
@@ -534,6 +551,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     // MARK: text
 
     func textDidChange(_ n: Notification) {
+        textVersion &+= 1
         stopAll()
         plan = nil
         refreshControls()
@@ -550,22 +568,24 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     }
 
     private func makePlan() {
-        let content = textView.string
+        let version = textVersion
         guard hasText else { plan = nil; refreshVoiceTitle(); return }
-        if plan?.text == content || planning { return }
+        if plan?.version == version || planning { return }
+        let content = textView.string
         planning = true
-        var p = Plan(text: content)
+        var p = Plan(version: version)
         Engine.shared.plan(content, paragraph: { lang, sentences in
             let l = lang ?? "en"
             for (i, s) in sentences.enumerated() {
                 guard let a = s["from"] as? Int, let b = s["to"] as? Int, let t = s["text"] as? String else { continue }
-                p.parts.append(Part(from: a, to: b, lang: l, text: t, join: s["join"] as? String ?? (i == sentences.count - 1 ? "par" : "sent")))
-                p.chars[l, default: 0] += t.count
+                let part = Part(from: a, to: b, lang: l, text: t, join: s["join"] as? String ?? (i == sentences.count - 1 ? "par" : "sent"))
+                p.parts.append(part)
+                p.chars[l, default: 0] += part.length
             }
         }, done: { [weak self] err in
             guard let self else { return }
             self.planning = false
-            guard content == self.textView.string else { self.makePlan(); return }
+            guard version == self.textVersion else { self.makePlan(); return }
             if let err { self.playWhenPlanned = false; self.report(L("Speech could not be made"), err); return }
             self.plan = p
             self.pickVoices {
@@ -588,7 +608,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     func open(_ url: URL) {
         do {
-            let t = try TextImport.read(url)
+            let t = TextImport.stripBidiControls(try TextImport.read(url))
+            textVersion &+= 1
             stopAll()
             textView.string = t
             textView.setSelectedRange(NSRange(location: 0, length: 0))
@@ -629,12 +650,12 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     func togglePlay() {
         stopListening()
-        if let s = player.speech, s.plan.text == textView.string, s.voices == voiceMap, s.speed == speechSpeed {
+        if let s = player.speech, s.plan.version == textVersion, s.voices == voiceMap, s.speed == speechSpeed {
             player.toggle(); return
         }
         guard hasText else { return }
         // the voice of every language of the text is known (the pick after the text step comes a moment later)
-        guard let plan, plan.text == textView.string, plan.langs.allSatisfy({ voiceMap[$0] != nil }) else {
+        guard let plan, plan.version == textVersion, plan.langs.allSatisfy({ voiceMap[$0] != nil }) else {
             playWhenPlanned = true
             if !planning { schedulePlan(after: 0) }
             refreshPlayer()
@@ -642,7 +663,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         }
         guard !plan.parts.isEmpty else { return }
         let s: Speech
-        if let p = pending, p.plan.text == plan.text, p.voices == voiceMap, p.speed == speechSpeed { s = p }
+        if let p = pending, p.plan.version == plan.version, p.voices == voiceMap, p.speed == speechSpeed { s = p }
         else {
             pending?.cancel()
             guard let n = try? Speech(plan: plan, voices: voiceMap, speed: speechSpeed) else { return }
@@ -717,7 +738,15 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         listening = v.id
         let key = "\(v.id) \(speechSpeed)"
         if let s = samples[key] { play(sample: s); return }
-        let sampleText = Samples.text(for: v.code, from: textView.string)
+        let sampleText: String
+        if let preset = Samples.texts[v.code] {
+            sampleText = preset
+        } else if let all = textView.textStorage?.mutableString {
+            let head = all.substring(with: all.rangeOfComposedCharacterSequences(for: NSRange(location: 0, length: min(all.length, 2_000))))
+            sampleText = Samples.text(for: v.code, from: head)
+        } else {
+            sampleText = Samples.text(for: v.code, from: "")
+        }
         var p = Plan(text: sampleText)
         Engine.shared.plan(sampleText, paragraph: { _, sentences in
             for (i, s) in sentences.enumerated() {
@@ -769,7 +798,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private func suggestedName() -> String {
         if let f = fileName { return f }
         // The first words are all it needs: the head of the text, not a copy of all of it.
-        let all = textView.string as NSString
+        guard let all = textView.textStorage?.mutableString else { return "TTS" }
         let head = all.substring(with: all.rangeOfComposedCharacterSequences(for: NSRange(location: 0, length: min(all.length, 2_000))))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let words = head.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.prefix(6).joined(separator: " ")
@@ -785,16 +814,16 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         saving = s
         refreshControls()
         func go() {
-            guard let plan, plan.text == textView.string else { saveDone(url, L("The text changed")); return }
+            guard let plan, plan.version == textVersion else { saveDone(url, L("The text changed")); return }
             let speech: Speech
-            if let cur = player.speech ?? pending, cur.plan.text == plan.text, cur.voices == voiceMap, cur.speed == speechSpeed { speech = cur }
+            if let cur = player.speech ?? pending, cur.plan.version == plan.version, cur.voices == voiceMap, cur.speed == speechSpeed { speech = cur }
             else {
                 guard let n = try? Speech(plan: plan, voices: voiceMap, speed: speechSpeed) else { saveDone(url, "Speech"); return }
                 attach(n); pending?.cancel(); pending = n; speech = n
             }
             s.save(speech, to: url, title: url.deletingPathExtension().lastPathComponent) { [weak self] in self?.saveDone(url, $0) }
         }
-        let ready = { self.plan?.text == self.textView.string && (self.plan?.langs.allSatisfy { self.voiceMap[$0] != nil } ?? false) }
+        let ready = { self.plan?.version == self.textVersion && (self.plan?.langs.allSatisfy { self.voiceMap[$0] != nil } ?? false) }
         if ready() { go() } else {
             schedulePlan(after: 0)
             Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
@@ -846,19 +875,20 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     /// jumping the view to the top would only lose the reader's place).
     private func refreshHighlight() {
         var r: NSRange?
-        if let s = player.speech, s.plan.text == textView.string {
+        let len = textView.textStorage?.length ?? 0
+        if let s = player.speech, s.plan.version == textVersion {
             let pos = player.position
             if (player.isPlaying || pos.part > 0 || pos.frame > 0), pos.part < s.parts.count {
                 let p = s.parts[pos.part]
                 let range = NSRange(location: p.from, length: p.to - p.from)
-                if NSMaxRange(range) <= (textView.string as NSString).length { r = range }
+                if NSMaxRange(range) <= len { r = range }
             }
         }
         guard r != highlighted else { return }
         guard let lm = textView.layoutManager else { return }
         if let old = highlighted {
             // after an edit the old range may run past the text
-            let all = NSRange(location: 0, length: (textView.string as NSString).length)
+            let all = NSRange(location: 0, length: len)
             lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSIntersectionRange(old, all))
         }
         highlighted = r
@@ -939,6 +969,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     override func becomeKey() { super.becomeKey(); fitColumn() }
 
     func shutDown() {
+        if let o = storageObserver { NotificationCenter.default.removeObserver(o); storageObserver = nil }
         player.shutDown()
         samplePlayer.shutDown()
         player.speech?.cancel(); pending?.cancel()
