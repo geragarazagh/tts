@@ -2,7 +2,7 @@
 name: tts
 description: "Turns text into offline MP3, M4A, or WAV audio with macOS Siri voices and Russian/Ukrainian number declension using TTS for Mac (tts). Use when voicing text on a Mac with TTS installed, previewing number normalisation, or customizing TTS."
 license: MIT
-compatibility: "macOS 13 or later (Apple Silicon) with TTS installed (brew install geragarazagh/tap/tts or /Applications/TTS.app). For cross-platform offline TTS (Linux/Windows too), see geragarazagh/offline-tts."
+compatibility: "Apple silicon Mac with TTS installed (brew install geragarazagh/tap/tts or /Applications/TTS.app). For cross-platform offline TTS (Linux/Windows too), see geragarazagh/offline-tts."
 ---
 
 # TTS
