@@ -4,7 +4,9 @@
 set -e
 cd "${0:A:h}"
 # It changes per release, not per build.
-version=0.10 min=13.0 id=com.geragaraza.tts app=TTS.app
+# VERSION and FEED override the version and the feed for the local update test only (dev/apps.md, «CLI editions»).
+version=${VERSION:-0.10} min=13.0 id=com.geragaraza.tts app=TTS.app
+feed=${FEED:-https://github.com/geragarazagh/tts/releases/latest/download/appcast.xml}
 xc=${XCODE_CONTENTS:-/Applications/Xcode.app/Contents}
 has_xcode=0; [ -d "$xc/Developer" ] && [ -x "$xc/Applications/Icon Composer.app/Contents/Executables/ictool" ] && has_xcode=1
 if [ -n "${SIGN_ID:-}" ] && [ "$SIGN_ID" != - ] && [ $has_xcode -eq 0 ]; then
@@ -37,7 +39,7 @@ swiftc -O -target arm64-apple-macos$min -module-name TTS -parse-as-library \
   -I vendor/lame/include -L vendor/lame/lib -F vendor -framework Sparkle -licucore \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   -o "$app/Contents/MacOS/TTS" app.swift common.swift window.swift engine.swift speech.swift player.swift \
-  text.swift mp3.swift updates.swift voices.swift 2>&1 | grep -E "error" || true
+  text.swift mp3.swift updates.swift voices.swift control.swift cli.swift 2>&1 | grep -E "error" || true
 [ -x "$app/Contents/MacOS/TTS" ]
 
 # Icon, as STT: icon.swift draws the picture, Icon Composer's format, actool compiles it (see STT's build for why
@@ -104,7 +106,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>$min</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSSupportsAutomaticTermination</key><false/>
-<key>SUFeedURL</key><string>https://github.com/geragarazagh/tts/releases/latest/download/appcast.xml</string>
+<key>SUFeedURL</key><string>$feed</string>
 <key>SUPublicEDKey</key><string>URlTczL/bZGecdDnRO3qHJgOYtOCe5FOPhKetm3FNqY=</string>
 <key>SURequireSignedFeed</key><true/>
 <key>SUVerifyUpdateBeforeExtraction</key><true/>

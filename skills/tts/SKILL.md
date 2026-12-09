@@ -37,6 +37,20 @@ If neither exists, tell the user how to install it (`brew install geragarazagh/t
    ```
    `-v`: `female`, `male`, or exact voice name (`"Voice 2"`, `Milena`). `-r`: speed (`0.6` to `3.9`, `1` = normal). `-o`: output file or directory (`.mp3` uses `ffmpeg` if installed; `.m4a`/`.wav` need no extra tools).
 
+4. **Drive the TTS window** with `tts-cli` (TTS 0.11+, a symlink to `TTS.app/Contents/MacOS/TTS`; find it by `tts-cli --help`, never `--version`):
+   ```sh
+   tts-cli start
+   tts-cli open input.txt            # or: printf '%s' "$TEXT" | tts-cli open -
+   tts-cli voices --json
+   tts-cli voice "Voice 2"
+   tts-cli speed 1.3
+   tts-cli play                      # pause, back, forward (15 s)
+   tts-cli save ~/Desktop/out.mp3    # waits until the MP3 is written
+   tts-cli status --json
+   tts-cli update                    # checks now and installs a newer TTS
+   ```
+   `speed` and `size` also work with TTS closed; the rest need it running.
+
 ## Rebuilding from source
 
 Clone `https://github.com/geragarazagh/tts`, read `AGENTS.md`, edit `tts` or Swift files, and run `./build` (requires only Xcode Command Line Tools for ad-hoc builds).

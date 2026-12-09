@@ -121,6 +121,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private var fileName: String?
     private var planTimer: Timer?
     private var speedTimer: Timer?
+    private var cliSave: ((String?) -> Void)?       // `tts-cli save` waits for the MP3 it asked for
+    private var lastProblem: String?                // the last alert, for `tts-cli status`
 
     // MARK: size
 
@@ -838,6 +840,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private func saveDone(_ url: URL, _ err: String?) {
         saving?.close()
         saving = nil
+        cliSave?(err); cliSave = nil
         if let err { try? FileManager.default.removeItem(at: url); if err != "cancelled" { report(L("The MP3 could not be saved"), err) } }
         refreshControls()
     }
@@ -981,6 +984,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     /// Errors are shown in full and can be copied as a report.
     func report(_ t: String, _ detail: String) {
+        lastProblem = "\(t): \(detail)"
         let a = NSAlert()
         a.messageText = t
         a.informativeText = detail
@@ -1091,6 +1095,133 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                 } catch { return "\(url.path)\n\(error)" }
             }()
             DispatchQueue.main.async { MainActor.assumeIsolated { if r != "cancelled" { self.done?(r); self.done = nil } } }
+        }
+    }
+}
+
+
+// MARK: command line
+
+/// What `tts-cli` asks of the window (control.swift brings the line, cli.swift says what each command is): the window's
+/// own controls and menu items, nothing more.
+extension MainWindow {
+    func control(_ cmd: String, _ arg: String, _ r: ControlReply) {
+        let playing = player.isPlaying || playWhenPlanned
+        switch cmd {
+        case "status":
+            var o: [String: Any] = [
+                "speed": speechSpeed, "textSize": Double(textSize), "language": listLanguage,
+                "characters": textView.textStorage?.length ?? 0, "playing": playing, "saving": saving != nil,
+                "position": player.speech != nil ? Double(player.now) / Double(Speech.rate) : 0,
+                "duration": player.speech != nil ? Double(player.total) / Double(Speech.rate) : 0,
+            ]
+            if let f = fileName { o["file"] = f }
+            if let id = voiceMap[listLanguage], let v = Engine.shared.voices.first(where: { $0.id == id }) {
+                o["voice"] = VoiceMenu.title(v, among: VoiceMenu.voices(of: listLanguage, in: Engine.shared.voices))
+            }
+            if let p = lastProblem { o["lastProblem"] = p }
+            guard let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes]) else {
+                return r.end("error", "Could not encode the status.")
+            }
+            r.end("ok", String(decoding: d, as: UTF8.self))
+        case "open", "paste":
+            let url = URL(fileURLWithPath: arg)
+            let text: String
+            do { text = TextImport.stripBidiControls(try TextImport.read(url)) } catch {
+                return r.end("error", "This file could not be read: \(url.path): \(error.localizedDescription)")
+            }
+            if cmd == "open" {
+                open(url)
+            } else {
+                // Standard input: the whole text replaced, as Select All and Paste would, with no file name.
+                textView.selectAll(nil)
+                textView.insertText(text, replacementRange: textView.selectedRange())
+                textView.setSelectedRange(NSRange(location: 0, length: 0))
+                textView.scrollToBeginningOfDocument(nil)
+                fileName = nil
+                title = "TTS"
+            }
+            r.end("ok", "\(text.count) characters")
+        case "play":
+            guard hasText || player.speech != nil else { return r.end("error", "There is no text to read.") }
+            if !playing { togglePlay() }
+            r.end("ok", "Playing.")
+        case "pause":
+            if player.isPlaying { togglePlay() }
+            playWhenPlanned = false
+            refreshPlayer()
+            r.end("ok", "Paused.")
+        case "back", "forward":
+            guard player.speech != nil else { return r.end("error", "Nothing is being read.") }
+            skip(cmd == "back" ? -15 : 15)
+            r.end("ok", "\(clock(Double(player.now) / Double(Speech.rate))) / \(clock(Double(player.total) / Double(Speech.rate)))")
+        case "speed":
+            guard let v = Double(arg), v >= Speed.min - 0.001, v <= Speed.max + 0.001 else {
+                return r.end("error", "Speed is \(Speed.min) to \(Speed.max).")
+            }
+            let s = Speed.round(v)
+            speedSlider.doubleValue = s
+            speedValue.stringValue = Speed.text(s)
+            UserDefaults.standard.set(s, forKey: "speed")
+            if speechSpeed != s { speechSpeed = s; stopListening(); restartSpeech() }
+            r.end("ok", "\(s)")
+        case "size":
+            switch arg {
+            case "bigger": biggerText(nil)
+            case "smaller": smallerText(nil)
+            case "actual": actualSizeText(nil)
+            default:
+                guard let n = Double(arg), Self.sizes.contains(CGFloat(n)) else {
+                    return r.end("error", "Text size is one of \(Self.sizes.map { String(Int($0)) }.joined(separator: ", ")), or bigger, smaller, actual.")
+                }
+                setTextSize(CGFloat(n))
+            }
+            r.end("ok", "\(Int(textSize))")
+        case "voices":
+            let all = Engine.shared.voices, code = listLanguage
+            let list = VoiceMenu.voices(of: code, in: all)
+            var o: [String: Any] = ["language": code, "voices": list.map { v -> [String: Any] in
+                ["title": VoiceMenu.title(v, among: list), "name": v.name, "id": v.id, "region": v.lang, "kind": v.kind,
+                 "gender": v.gender == 1 ? "male" : v.gender == 2 ? "female" : "", "chosen": voiceMap[code] == v.id]
+            }]
+            if VoiceMenu.needsDownload(code, in: all) {
+                let way: String
+                if #available(macOS 26, *) { way = String(format: L("System voice ⓘ › %@"), VoiceMenu.languageName(code)) }
+                else { way = L("System voice › Manage Voices…") }
+                o["downloadSiriVoices"] = "System Settings › Accessibility › Spoken Content › " + way
+            }
+            guard let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes]) else {
+                return r.end("error", "Could not encode the voices.")
+            }
+            r.end("ok", String(decoding: d, as: UTF8.self))
+        case "voice", "sample":
+            let list = VoiceMenu.voices(of: listLanguage, in: Engine.shared.voices)
+            let want = arg.lowercased()
+            let found = arg.isEmpty && cmd == "sample" ? list.first { $0.id == voiceMap[listLanguage] }
+                : list.first { VoiceMenu.title($0, among: list).lowercased() == want || $0.name.lowercased() == want || $0.id == arg }
+            guard let v = found else {
+                let names = list.map { VoiceMenu.title($0, among: list) }.joined(separator: ", ")
+                return r.end("error", "No such voice for \(VoiceMenu.languageName(listLanguage)); the list has: \(names).")
+            }
+            if cmd == "voice" { choose(v); return r.end("ok", VoiceMenu.title(v, among: list)) }
+            listen(v)
+            r.end("ok", listening == v.id ? "Playing the sample of \(VoiceMenu.title(v, among: list))." : "Stopped.")
+        case "save":
+            guard hasText else { return r.end("error", "There is no text to save.") }
+            guard saving == nil else { return r.end("error", "An MP3 is being saved already.") }
+            let url = URL(fileURLWithPath: arg)
+            guard url.pathExtension.lowercased() == "mp3" else { return r.end("error", "The file name ends in .mp3.") }
+            guard FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path) else {
+                return r.end("error", "No such folder: \(url.deletingLastPathComponent().path)")
+            }
+            cliSave = { err in
+                if let err { r.end("error", err == "cancelled" ? "Saving was cancelled." : "The MP3 could not be saved: \(err)") }
+                else { r.end("ok", url.path) }
+            }
+            r.send("progress", "Saving \(url.lastPathComponent)…")
+            save(to: url)
+        default:
+            r.end("error", "Unknown command.")
         }
     }
 }

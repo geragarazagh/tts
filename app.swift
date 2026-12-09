@@ -7,25 +7,7 @@ import UniformTypeIdentifiers
 @main
 @MainActor final class App: NSObject, NSApplicationDelegate {
     static func main() {
-        let args = CommandLine.arguments
-        if let first = args.dropFirst().first {
-            // executableURL, not argv[0] or Bundle.main: run through a symlink (a Homebrew or ~/.local/bin link to this
-            // binary) Bundle.main is not the app, and the version read 0 (measured 2026-11-24, as the other apps on 11-23).
-            let real = (Bundle.main.executableURL ?? URL(fileURLWithPath: args[0])).resolvingSymlinksInPath()
-            let bundle = Bundle(url: real.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()) ?? .main
-            let v = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-            let res = bundle.resourceURL?.appendingPathComponent("tts").path ?? "/Applications/TTS.app/Contents/Resources/tts"
-            let usage = """
-            TTS \(v) — offline text-to-speech for Mac.
-            Command line tool: \(res) --help
-            Usage: tts [-v VOICE] [-r SPEED] [-l LANG] [-f FORMAT] [-o PATH] FILE|-
-                   tts -L [LANG]    list voices
-                   tts -t FILE|-    preview normalised text
-            """
-            if first == "--version" || first == "-V" { print("TTS \(v)"); exit(0) }
-            if first == "--help" || first == "-h" { print(usage); exit(0) }
-            if first.hasPrefix("--") { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(1) }
-        }
+        _ = runTTSCLI(CommandLine.arguments)
         registerAppDefaults()
         let app = NSApplication.shared
         let d = App()
@@ -55,6 +37,14 @@ import UniformTypeIdentifiers
         NSApp.activate(ignoringOtherApps: true)
         _ = Updates.shared
         if let pending = pendingOpen { window.open(pending); pendingOpen = nil }
+        Control.shared.handle = { [weak self] line, r in
+            let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+            let cmd = parts.first ?? "", arg = parts.count > 1 ? parts[1] : ""
+            if cmd == "update" { return Updates.shared.checkAsked(r) }
+            guard let w = self?.window else { return r.end("error", "TTS is not ready.") }
+            w.control(cmd, arg, r)
+        }
+        Control.shared.start()
     }
 
     private var pendingOpen: URL?
@@ -76,6 +66,7 @@ import UniformTypeIdentifiers
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        Control.shared.stop()
         window?.shutDown()
     }
 
