@@ -1123,9 +1123,85 @@ function clean(s) {
   return s;
 }
 
+// Pronunciation dictionary: pronounce.json beside the real script (Contents/Resources in the app, the source folder
+// for the command line tool linked to it): brands, acronyms, AM/PM times. Read again when the file changes, so the
+// app's long-lived workers take an edit without a restart.
+var PRON = null, PRON_MTIME = 0, PRON_CHECKED = 0, PRON_PATH;
+function pronPath() {
+  if (PRON_PATH !== undefined) return PRON_PATH;
+  var self = $.NSProcessInfo.processInfo.arguments.js.map(function (x) { return x.js; });
+  var sc = self[1] == '-l' ? self[3] : self[1];
+  if (sc[0] != '/') sc = FM.currentDirectoryPath.js + '/' + sc;   // started as ./tts or tts-app/tts
+  var p = $(sc).stringByResolvingSymlinksInPath.stringByDeletingLastPathComponent.js + '/pronounce.json';
+  PRON_PATH = exists(p) ? p : null;
+  return PRON_PATH;
+}
+function loadPron() {
+  var p = pronPath();
+  if (!p) return null;
+  // the file's date is asked at most once a second: a stat through the ObjC bridge on every paragraph tripled the
+  // text step's time (1.6 MB: 2.6 s -> 9.2 s, 2026-12-10)
+  var now = Date.now();
+  if (PRON && now - PRON_CHECKED < 1000) return PRON;
+  PRON_CHECKED = now;
+  var attrs = FM.attributesOfItemAtPathError(p, null);
+  var mt = attrs && !attrs.isNil() ? Number(attrs.objectForKey($.NSFileModificationDate).timeIntervalSince1970) : 0;
+  if (PRON && mt === PRON_MTIME) return PRON;
+  try {
+    var raw = JSON.parse(readText(p) || '{}'), built = {};
+    Object.keys(raw).forEach(function (lang) {
+      if (lang == 'version') return;
+      var d = raw[lang] || {}, entry = { pre: [], phrases: [], acronyms: null, words: null };
+      (d.pre || []).forEach(function (r) { entry.pre.push([new RegExp(r[0], (r[2] || '') + 'g'), r[1]]); });
+      var phKeys = Object.keys(d.phrases || {}).sort(function (a, b) { return b.length - a.length; });
+      phKeys.forEach(function (k) {
+        var esc = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        entry.phrases.push([new RegExp('(^|[^\\p{L}\\d])' + esc + '(?![\\p{L}\\d])', 'giu'), '$1' + d.phrases[k]]);
+      });
+      if (d.acronyms && Object.keys(d.acronyms).length) {
+        var acMap = d.acronyms;
+        var acKeys = Object.keys(acMap).sort(function (a, b) { return b.length - a.length; }).map(function (k) { return k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); });
+        entry.acronyms = [new RegExp('(^|[^\\p{L}\\d])(' + acKeys.join('|') + ')(?![\\p{L}\\d])', 'gu'), acMap];
+      }
+      if (d.words && Object.keys(d.words).length) {
+        var wMap = {};
+        Object.keys(d.words).forEach(function (k) { wMap[k.toLowerCase()] = d.words[k]; });
+        var wKeys = Object.keys(d.words).sort(function (a, b) { return b.length - a.length; }).map(function (k) { return k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); });
+        entry.words = [new RegExp('(^|[^\\p{L}\\d])(' + wKeys.join('|') + ')(?![\\p{L}\\d])', 'giu'), wMap];
+      }
+      built[lang] = entry;
+    });
+    PRON = built; PRON_MTIME = mt;
+  } catch (e) { warn('pronounce.json error: ' + e); PRON = {}; PRON_MTIME = mt; }   // said once per version of the file
+  return PRON;
+}
+function applyPronPre(par, lang) {
+  if (!/[A-Za-z]/.test(par)) return par;   // every entry has a Latin letter
+  var p = loadPron(), d = p && p[lang];
+  if (!d) return par;
+  d.pre.forEach(function (r) { par = par.replace(r[0], r[1]); });
+  return par;
+}
+function applyPronPost(par, lang) {
+  if (!/[A-Za-z]/.test(par)) return par;   // every entry has a Latin letter
+  var p = loadPron(), d = p && p[lang];
+  if (!d) return par;
+  d.phrases.forEach(function (r) { par = par.replace(r[0], r[1]); });
+  if (d.acronyms) {
+    var acMap = d.acronyms[1];
+    par = par.replace(d.acronyms[0], function (_, pre, tok) { return pre + (acMap[tok] || tok); });
+  }
+  if (d.words) {
+    var wMap = d.words[1];
+    par = par.replace(d.words[0], function (_, pre, tok) { return pre + (wMap[tok.toLowerCase()] || tok); });
+  }
+  return par;
+}
+
 function prepare(par, lang) {
   par = clean(par);
   if (lang == 'ru' || lang == 'uk') {
+    par = applyPronPre(par, lang);
     // an abbreviation that ends a sentence keeps the full stop: «и т. д. Потом» -> «и так далее. Потом»
     ABBR[lang].forEach(function (r) {
       par = par.replace(r[0], function (m) {
@@ -1135,6 +1211,7 @@ function prepare(par, lang) {
       });
     });
     try { par = normalizeSlav(par, lang); } catch (e) { warn('text step failed on «' + par.slice(0, 60) + '»: ' + e); }
+    par = applyPronPost(par, lang);
   }
   return par.replace(/[ \t]{2,}/g, ' ').trim();
 }

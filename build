@@ -83,6 +83,8 @@ fi
 cp LICENSE THIRD-PARTY-LICENSES.md "$app/Contents/Resources/" 2>/dev/null || true
 # The voices' engine: the `tts` script, the same file as the author's command line tool (engine.swift says why).
 cp tts "$app/Contents/Resources/tts"
+# Its pronunciation dictionary: `tts` reads pronounce.json beside its own resolved path (pronPath()).
+cp pronounce.json "$app/Contents/Resources/pronounce.json"
 [ -f skills/tts/SKILL.md ] && cp skills/tts/SKILL.md "$app/Contents/Resources/SKILL.md"
 
 # Text files of every kind open in TTS from Finder's Open With and by dropping on the Dock icon. Alternate: never the

@@ -5,6 +5,7 @@ Offline macOS text-to-speech app and CLI (`tts`) using Apple's Siri neural voice
 ## Architecture
 
 - `tts` (`Contents/Resources/tts`) — standalone JXA (`#!/usr/bin/osascript -l JavaScript`) CLI and `--serve` worker: voice discovery & ranking, 4-stage Russian/Ukrainian number/case/unit normaliser (`ROLE` + `NOUNCASE`), Latin slow-down, clause pause splitting (`joins`), PCM/MP3/M4A output.
+- `pronounce.json` (`Contents/Resources/pronounce.json`, beside `tts`, which finds it by its own resolved path) — the pronunciation dictionary per language (`pre` regex rules before the number step: AM/PM times, GPT-4, USB-C; then whole-word `phrases`, case-sensitive `acronyms`, case-insensitive `words`); only `ru` has entries. A paragraph without a Latin letter skips it. A change is checked with `tts -t` on real text before and after.
 - `app.swift`, `window.swift` — AppKit main window (420 × 520 pt), menu bar, file open/drop.
 - `engine.swift`, `speech.swift`, `voices.swift`, `player.swift`, `text.swift`, `mp3.swift` — bridge to `Resources/tts --serve`, live playback, LAME MP3 encoding.
 - `cli.swift` — `tts-cli` (symlink to `Contents/MacOS/TTS`): the window's controls and menu items as commands (`status`, `start`/`stop`, `open FILE|-`, `play`/`pause`, `back`/`forward`, `speed`, `size`, `voices`, `voice`, `sample`, `save FILE.mp3`, `update`), nothing more; settings work without the app running (its defaults), the rest acts on the running window. Handler: `MainWindow.control` (end of `window.swift`).
@@ -21,4 +22,4 @@ Offline macOS text-to-speech app and CLI (`tts`) using Apple's Siri neural voice
 
 - **Why `osascript` for Siri voices**: macOS exposes `com.apple.ttsbundle.siri_*` neural voices only to Apple-signed binaries (`/usr/bin/osascript`), never to third-party compiled binaries or `/usr/bin/say`.
 - **Zero network**: offline synthesis; only Sparkle update checks use the network.
-- **Customizing locally**: edit `tts` (normaliser rules, voice ranking, pause lengths) or Swift UI files, run `./build`, replace `/Applications/TTS.app`.
+- **Customizing locally**: edit `pronounce.json` (how a word is said) or `tts` (normaliser rules, voice ranking, pause lengths) or Swift UI files, run `./build`, replace `/Applications/TTS.app`.
