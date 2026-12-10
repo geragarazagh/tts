@@ -5,7 +5,7 @@ set -e
 cd "${0:A:h}"
 # It changes per release, not per build.
 # VERSION and FEED override the version and the feed for the local update test only (dev/apps.md, «CLI editions»).
-version=${VERSION:-0.11} min=13.0 id=com.geragaraza.tts app=TTS.app
+version=${VERSION:-0.12} min=13.0 id=com.geragaraza.tts app=TTS.app
 feed=${FEED:-https://github.com/geragarazagh/tts/releases/latest/download/appcast.xml}
 xc=${XCODE_CONTENTS:-/Applications/Xcode.app/Contents}
 has_xcode=0; [ -d "$xc/Developer" ] && [ -x "$xc/Applications/Icon Composer.app/Contents/Executables/ictool" ] && has_xcode=1
