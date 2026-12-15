@@ -36,6 +36,10 @@ final class Worker: @unchecked Sendable {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         process.terminationHandler = { [weak self] _ in self?.died() }
+        // A worker that dies by itself (a crash, `killall osascript`) is marked dead only once died() reaches the main
+        // thread; a request sent to it before that wrote to a closed pipe, and SIGPIPE ended the whole app before send()
+        // could catch the error. With no signal the write throws EPIPE, and send() ends the worker as it meant to.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         try process.run()
         Thread.detachNewThread { [weak self] in self?.readLoop() }
     }
