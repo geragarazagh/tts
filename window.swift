@@ -1062,7 +1062,12 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             MainActor.assumeIsolated {
                 guard let self, !self.cancelled else { t.invalidate(); return }
                 self.bar.doubleValue = 0.9 * Double(s.doneCount) / total
-                guard s.isComplete else { return }
+                guard s.isComplete else {
+                    // The speech was stopped under the save (a file opened from the Dock or Finder, or `tts-cli open`,
+                    // `speed` or `voice`, while the sheet was up): it will never complete, and the save waited for ever.
+                    if s.cancelled { t.invalidate(); self.done?(L("The text, voice or speed changed")); self.done = nil }
+                    return
+                }
                 t.invalidate()
                 self.restore()
                 self.encode(s, to: url, title: title)

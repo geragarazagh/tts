@@ -183,7 +183,7 @@ enum Speed {
         schedule()
     }
 
-    private var cancelled = false
+    private(set) var cancelled = false
     private var reported = false       // one error message a speech, not one a sentence
 
     private func schedule() {
