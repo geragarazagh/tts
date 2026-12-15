@@ -1431,6 +1431,9 @@ function serve() {
       var q; try { q = JSON.parse(line); } catch (e) { send({ error: 'bad request: ' + e }); continue; }
       try {
         if (q.op == 'voices') {
+          // asked again when the app comes back to the front, for voices downloaded meanwhile: the list this
+          // long-lived worker cached at its first answer would never show them
+          VOICES = null;
           send({ id: q.id, voices: voices().map(function (v) { return { id: v.id, name: v.name, lang: v.lang, code: v.code, gender: v.gender, kind: kind(v) }; }) });
         } else if (q.op == 'plan') {
           var pick = voiceChooser(q.voice || {}, q.gender || 2);
