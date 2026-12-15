@@ -831,6 +831,9 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
                 MainActor.assumeIsolated {
                     guard let self, self.saving === s else { t.invalidate(); return }
+                    // Cancel pressed before the text step and the voices were ready: the sheet has no `done` to call
+                    // yet, so this wait ends the save (it stayed up for ever when the text step failed).
+                    if s.cancelled { t.invalidate(); self.saveDone(url, "cancelled"); return }
                     if ready() { t.invalidate(); go() }
                 }
             }
@@ -1009,7 +1012,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private let sheet: NSWindow
     private let bar = NSProgressIndicator()
     private weak var window: NSWindow?
-    private var cancelled = false
+    private(set) var cancelled = false
     private(set) var writing = false   // the encoding has started: the file at the destination is this save's own
     private var speech: Speech?
     private var watch: Timer?
