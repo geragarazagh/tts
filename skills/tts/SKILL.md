@@ -22,7 +22,7 @@ If neither exists, tell the user how to install it (`brew install geragarazagh/t
 
 ## Common tasks
 
-1. **List available voices** (Siri ranked first, then premium, enhanced, compact):
+1. **List available voices** (by locale, in each Siri first, then premium, enhanced, compact):
    ```sh
    /Applications/TTS.app/Contents/Resources/tts -L ru
    /Applications/TTS.app/Contents/Resources/tts -L en
@@ -35,7 +35,7 @@ If neither exists, tell the user how to install it (`brew install geragarazagh/t
    ```sh
    /Applications/TTS.app/Contents/Resources/tts -v female -r 1.25 -o output.mp3 input.txt
    ```
-   `-v`: `female`, `male`, or exact voice name (`"Voice 2"`, `Milena`). `-r`: speed (`0.6` to `3.9`, `1` = normal). `-o`: output file or directory (`.mp3` uses `ffmpeg` if installed; `.m4a`/`.wav` need no extra tools).
+   `-v`: `female`, `male`, or exact voice name (`"Voice 2"`, `Milena`). `-r`: speed (`0.6` to `3.9`, `1` = normal). `-o`: output file or directory (`.mp3` needs `ffmpeg`, `brew install ffmpeg`; `.m4a`, `.wav` and `.aiff` need nothing); without `-o`, ~/Desktop. `-l`: language, by default told per paragraph.
 
 4. **Drive the TTS window** with `tts-cli` (TTS 0.11+, a symlink to `TTS.app/Contents/MacOS/TTS`; find it by `tts-cli --help`, never `--version`):
    ```sh
@@ -49,7 +49,7 @@ If neither exists, tell the user how to install it (`brew install geragarazagh/t
    tts-cli status --json
    tts-cli update                    # checks now and installs a newer TTS
    ```
-   `speed` and `size` also work with TTS closed; the rest need it running.
+   `status`, `speed` and `size` work with TTS closed, `open` starts it, the rest need it running. `speed` takes 0.6 to 3.5; `voice` picks among the voices of the open text's language.
 
 ## Rebuilding from source
 
