@@ -6,7 +6,10 @@
 import CLame
 import Foundation
 
+/// Written into macOS's own temporary place on the same disk and put where it goes whole by finish(): written in place, a
+/// save cut short (⌘Q while it encodes, a full disk) had already emptied the file that stood there and left a broken one.
 final class MP3Writer {
+    private let url: URL, part: URL, ownDir: URL?
     private let lame: OpaquePointer
     private let handle: FileHandle
     private var out = [UInt8](repeating: 0, count: 1 << 16)
@@ -14,6 +17,10 @@ final class MP3Writer {
     private var tagSize = 0
 
     init(url: URL, sampleRate: Int, title: String) throws {
+        self.url = url
+        let dir = (try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true))
+        part = (dir ?? url.deletingLastPathComponent()).appendingPathComponent(".\(UUID().uuidString).mp3")
+        ownDir = dir
         guard let l = lame_init() else { throw EngineError(description: "lame_init") }
         lame = l
         lame_set_in_samplerate(l, Int32(sampleRate))
@@ -31,13 +38,19 @@ final class MP3Writer {
         _ = id3tag_set_comment_utf8(l, "eng", "", "Synthetic speech, made with TTS")
         guard lame_init_params(l) >= 0 else { lame_close(l); throw EngineError(description: "lame_init_params") }
         tagSize = lame_get_id3v2_tag(l, nil, 0)
-        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+        guard FileManager.default.createFile(atPath: part.path, contents: nil) else {
             lame_close(l); throw EngineError(description: "\(url.path)\n\(String(cString: strerror(errno)))")
         }
-        handle = try FileHandle(forWritingTo: url)
+        do { handle = try FileHandle(forWritingTo: part) } catch {
+            try? FileManager.default.removeItem(at: part)
+            lame_close(l); throw error
+        }
     }
 
-    deinit { lame_close(lame) }
+    deinit {
+        lame_close(lame)
+        try? FileManager.default.removeItem(at: ownDir ?? part)   // the file itself is gone already after finish()
+    }
 
     func write(_ samples: UnsafePointer<Float>, count: Int) throws {
         var done = 0
@@ -65,5 +78,7 @@ final class MP3Writer {
             try handle.write(contentsOf: tag[0..<n])
         }
         try handle.close()
+        // rename(2) takes the place of a file already there in one step.
+        guard rename(part.path, url.path) == 0 else { throw EngineError(description: "\(url.path)\n\(String(cString: strerror(errno)))") }
     }
 }
