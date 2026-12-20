@@ -32,6 +32,25 @@ final class TextView: NSTextView {
 
     override func cancelOperation(_ s: Any?) { window?.makeFirstResponder(owner?.root) }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let m = NSMenu()
+        m.allowsContextMenuPlugIns = false
+        if #available(macOS 15.2, *) { m.automaticallyInsertsWritingToolsItems = false }
+        let sel = selectedRange().length > 0
+        if sel {
+            m.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: ""))
+            m.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: ""))
+        }
+        if NSPasteboard.general.string(forType: .string) != nil {
+            m.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: ""))
+        }
+        if !string.isEmpty, selectedRange().length < (string as NSString).length {
+            m.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: ""))
+        }
+        for item in m.items { item.target = self }
+        return m.items.isEmpty ? nil : m
+    }
+
     override func draw(_ r: NSRect) {
         super.draw(r)
         if string.isEmpty {
@@ -284,6 +303,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
+        if #available(macOS 15.0, *) { textView.writingToolsBehavior = .none }
         textView.registerForDraggedTypes([.fileURL])
         scroll.documentView = textView
         scroll.hasVerticalScroller = true
