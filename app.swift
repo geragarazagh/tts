@@ -149,6 +149,13 @@ import UniformTypeIdentifiers
             .separator(),
             item(L("Enter Full Screen"), #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ])
+        // The player by keys from inside the text too, where Space and the arrows type.
+        let left = String(Character(UnicodeScalar(NSLeftArrowFunctionKey)!)), right = String(Character(UnicodeScalar(NSRightArrowFunctionKey)!))
+        _ = sub(L("Controls"), [
+            item(L("Play"), #selector(MainWindow.menuPlay(_:)), "p", [.command, .option]),
+            item(L("Back 15 Seconds"), #selector(MainWindow.menuBack(_:)), left, [.command, .option]),
+            item(L("Forward 15 Seconds"), #selector(MainWindow.menuForward(_:)), right, [.command, .option]),
+        ])
         let win = sub(L("Window"), [
             item(L("Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
             item(L("Zoom"), #selector(NSWindow.performZoom(_:))),

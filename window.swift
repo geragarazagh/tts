@@ -439,6 +439,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         nowPlaying.onPause = { [weak self] in if let self, self.player.isPlaying { self.togglePlay() } }
         nowPlaying.onToggle = { [weak self] in self?.togglePlay() }
         nowPlaying.onSkip = { [weak self] in self?.skip($0) }
+        player.onError = { [weak self] e in self?.report(L("The sound could not start"), e) }
         samplePlayer.onEnd = { [weak self] in self?.stopListening() }
         samplePlayer.onChange = { [weak self] in self?.refreshVoices() }
     }
@@ -582,6 +583,12 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     // MARK: text
 
+    /// Another text in place of the whole one is no longer the file: its name would go to the MP3.
+    func textView(_ v: NSTextView, shouldChangeTextIn r: NSRange, replacementString s: String?) -> Bool {
+        if s != nil, r.location == 0, r.length > 0, r.length == v.textStorage?.length { fileName = nil; title = "TTS" }
+        return true
+    }
+
     func textDidChange(_ n: Notification) {
         textVersion &+= 1
         let at = resumeAt
@@ -660,9 +667,16 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     func open(_ url: URL) {
         do {
             let t = TextImport.stripBidiControls(try TextImport.read(url))
-            textVersion &+= 1
-            stopAll()
-            textView.string = t
+            // As a paste over the whole text, so ⌘Z brings back what stood there.
+            let all = NSRange(location: 0, length: textView.textStorage?.length ?? 0)
+            textView.breakUndoCoalescing()
+            if textView.shouldChangeText(in: all, replacementString: t) {
+                textView.textStorage?.beginEditing()   // one edit: the directions of its paragraphs are set at its end
+                textView.textStorage?.replaceCharacters(in: all, with: t)
+                textView.textStorage?.setAttributes(textView.typingAttributes, range: NSRange(location: 0, length: textView.textStorage?.length ?? 0))
+                textView.textStorage?.endEditing()
+                textView.didChangeText()
+            }
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             textView.scrollToBeginningOfDocument(nil)
             fileName = url.deletingPathExtension().lastPathComponent
@@ -708,7 +722,14 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         // the voice of every language of the text is known (the pick after the text step comes a moment later)
         guard let plan, plan.version == textVersion, plan.langs.allSatisfy({ voiceMap[$0] != nil }) else {
             playWhenPlanned = true
-            if !planning { schedulePlan(after: 0) }
+            if let plan, plan.version == textVersion {
+                // The text is ready and its voices are not: the pick was lost with its worker. Asked once more.
+                pickVoices { [weak self] in
+                    guard let self, self.playWhenPlanned else { return }
+                    self.playWhenPlanned = false
+                    if plan.langs.allSatisfy({ self.voiceMap[$0] != nil }) { self.togglePlay() } else { self.refreshPlayer() }
+                }
+            } else if !planning { schedulePlan(after: 0) }
             refreshPlayer()
             return
         }
@@ -776,6 +797,9 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     }
 
     @objc private func playPressed() { togglePlay() }
+    @objc func menuPlay(_ s: Any?) { togglePlay() }
+    @objc func menuBack(_ s: Any?) { skip(-15) }
+    @objc func menuForward(_ s: Any?) { skip(15) }
     @objc private func back() { skip(-15) }
     @objc private func forward() { skip(15) }
 
@@ -924,13 +948,11 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     }
 
     private func saveDone(_ url: URL, _ err: String?) {
-        // Only a file this save began writing is removed: a save that failed or was cancelled before the encoding left
-        // whatever was at that path (the file Save's panel asked to replace, or any file `tts-cli save` named) untouched.
-        let wrote = saving?.writing ?? false
+        // MP3Writer puts the finished file in place whole, so a save that failed or was cancelled left whatever stood there.
         saving?.close()
         saving = nil
         cliSave?(err); cliSave = nil
-        if let err { if wrote { try? FileManager.default.removeItem(at: url) }; if err != "cancelled" { report(L("The MP3 could not be saved"), err) } }
+        if let err, err != "cancelled" { report(L("The MP3 could not be saved"), err) }
         refreshControls()
     }
 
@@ -943,10 +965,14 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         refreshPlayer()
     }
 
+    private var shownPlaying: Bool?
     private func refreshPlayer() {
         let playing = player.isPlaying || playWhenPlanned
-        playButton.image = symbol(playing ? "pause.fill" : "play.fill", playing ? L("Pause") : L("Play"), size: 22)
-        playButton.toolTip = playing ? L("Pause") : L("Play")
+        if shownPlaying != playing {   // asked thirty times a second while reading
+            shownPlaying = playing
+            playButton.image = symbol(playing ? "pause.fill" : "play.fill", playing ? L("Pause") : L("Play"), size: 22)
+            playButton.toolTip = playing ? L("Pause") : L("Play")
+        }
         let has = player.speech != nil
         backButton.isEnabled = has
         forwardButton.isEnabled = has
@@ -1043,6 +1069,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         switch i.action {
         case #selector(saveMP3): return hasText && saving == nil
         case #selector(playFromHere(_:)): return hasText
+        case #selector(menuPlay(_:)):
+            i.title = player.isPlaying || playWhenPlanned ? L("Pause") : L("Play")
+            return hasText || player.speech != nil
+        case #selector(menuBack(_:)), #selector(menuForward(_:)): return player.speech != nil
         case #selector(biggerText(_:)): return textSize < Self.sizes.last!
         case #selector(smallerText(_:)): return textSize > Self.sizes.first!
         case #selector(actualSizeText(_:)): return textSize != NSFont.systemFontSize
@@ -1107,7 +1137,6 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private let bar = NSProgressIndicator()
     private weak var window: NSWindow?
     private(set) var cancelled = false
-    private(set) var writing = false   // the encoding has started: the file at the destination is this save's own
     private var speech: Speech?
     private var watch: Timer?
     private var done: ((String?) -> Void)?
@@ -1176,7 +1205,6 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         guard let layout = s.layout() else { done?("incomplete"); done = nil; return }
         let file = s.file
         let check = { [weak self] () -> Bool in self?.cancelled ?? true }
-        writing = true
         DispatchQueue.global(qos: .userInitiated).async {
             let r: String? = {
                 do {
@@ -1197,6 +1225,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                         let f = 0.9 + 0.1 * Double(k + 1) / Double(layout.count)
                         DispatchQueue.main.async { MainActor.assumeIsolated { self.bar.doubleValue = f } }
                     }
+                    // A Cancel pressed in the last moment still leaves the old file.
+                    if DispatchQueue.main.sync(execute: { MainActor.assumeIsolated { check() } }) { return "cancelled" }
                     try w.finish()
                     return nil
                 } catch { return "\(url.path)\n\(error)" }
