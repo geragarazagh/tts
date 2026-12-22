@@ -714,7 +714,9 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         // The button says Pause while the text is still being prepared: pressed then, nothing starts.
         if playWhenPlanned { playWhenPlanned = false; refreshPlayer(); return }
         if let s = player.speech, s.plan.version == textVersion, s.voices == voiceMap, s.speed == speechSpeed {
-            player.toggle(); return
+            player.toggle()
+            if player.isPlaying, let r = highlighted { follow(r, always: false) }   // he may have scrolled away meanwhile
+            return
         }
         guard hasText else { return }
         // the voice of every language of the text is known (the pick after the text step comes a moment later)
@@ -781,7 +783,9 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     func skip(_ s: Double) {
         guard player.speech != nil else { return }
+        bring = true
         player.skip(seconds: s)
+        bring = false
     }
 
     @objc private func speedChanged() {
@@ -963,6 +967,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     // MARK: highlight
 
     private var highlighted: NSRange?
+    private var bring = false   // his own jump: the text comes along wherever he had scrolled
 
     /// The sentence being read is marked in the text, which scrolls to keep it in view. Shown while playing and while
     /// paused in the middle; gone when the text has played to its end (the player goes back to the start then, and
@@ -980,6 +985,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         }
         guard r != highlighted else { return }
         guard let lm = textView.layoutManager else { return }
+        // Scrolled away from the voice, he stays where he is; with its sentence in sight again the text follows on.
+        let with = bring || highlighted.map { NSMaxRange($0) <= len && sees($0) } ?? true
         if let old = highlighted {
             // after an edit the old range may run past the text
             let all = NSRange(location: 0, length: len)
@@ -988,8 +995,16 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         highlighted = r
         if let r {
             lm.addTemporaryAttribute(.backgroundColor, value: Self.highlightColor, forCharacterRange: r)
-            follow(r, always: false)
+            if with { follow(r, always: false) }
         }
+    }
+
+    private func sees(_ r: NSRange) -> Bool {
+        guard let lm = textView.layoutManager, let tc = textView.textContainer else { return true }
+        let rect = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil), in: tc)
+            .offsetBy(dx: 0, dy: textView.textContainerOrigin.y)
+        let v = scroll.contentView.bounds
+        return rect.maxY > v.minY && rect.minY < v.maxY
     }
 
     /// The system's accent colour, faint, so the text stays black on light and white on dark; opaque, so it reads the
