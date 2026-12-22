@@ -19,15 +19,28 @@ enum TextImport {
             if text.allSatisfy(\.isWhitespace), d.pageCount > 0 { throw EngineError(description: L("The pages are pictures: this PDF has no text in it.")) }
         } else if ["md", "markdown", "mdown", "mkd"].contains(url.pathExtension.lowercased())
                     || type?.identifier == "net.daringfireball.markdown" {
-            text = markdown(try String(contentsOf: url))
+            text = markdown(try plain(url))
         } else if let t = type, t.conforms(to: .plainText) {
-            var enc = String.Encoding.utf8
-            if let t = try? String(contentsOf: url, usedEncoding: &enc) { text = t } else { text = try String(contentsOf: url, encoding: .windowsCP1251) }
+            text = try plain(url)
             if looksLikeMarkdown(text) { text = markdown(text) }
         } else {
             text = try NSAttributedString(url: url, options: [:], documentAttributes: nil).string
         }
         return tidy(text)
+    }
+
+    /// The encoding the file names or its bytes tell; else Foundation's own guess among the two old Windows ones, Western
+    /// and Cyrillic (a German text was once read with Cyrillic letters for its umlauts).
+    static func plain(_ url: URL) throws -> String {
+        var enc = String.Encoding.utf8
+        if let t = try? String(contentsOf: url, usedEncoding: &enc) { return t }
+        let data = try Data(contentsOf: url)
+        var out: NSString?
+        let found = NSString.stringEncoding(for: data, encodingOptions: [
+            .suggestedEncodingsKey: [String.Encoding.windowsCP1251.rawValue, String.Encoding.windowsCP1252.rawValue],
+            .useOnlySuggestedEncodingsKey: true], convertedString: &out, usedLossyConversion: nil)
+        if found != 0, let out { return out as String }
+        return try String(contentsOf: url, encoding: .windowsCP1251)
     }
 
     static func tidy(_ s: String) -> String {
