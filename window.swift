@@ -2,7 +2,8 @@
 // download while there is no model yet.
 //
 // Keys: Space plays and pauses, ← and → jump 15 seconds, whenever the text has no cursor. With the cursor in the text
-// they type as usual; a click anywhere outside the text, or Esc, takes the cursor out.
+// they type as usual; a click anywhere outside the text, or Esc, takes the cursor out. ⌘↩ (Edit › Play from Here) reads
+// from the sentence with the cursor; the same item in the text's context menu, from the sentence clicked.
 
 import AppKit
 import UniformTypeIdentifiers
@@ -116,6 +117,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private let samplePlayer = Player()
     private var samples: [String: Speech] = [:]     // voice + speed -> its sample, spoken once a session
     private var listening: String?                  // the voice whose sample plays
+    private var playFrom: Int?                      // Play from Here: the place in the text, until the speech starts
     private var resumePart = 0                      // where Play goes on after the voice or speed changed while paused
     private var saving: Saving?
     private var fileName: String?
@@ -672,9 +674,38 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             attach(n); s = n
         }
         pending = nil
+        if let at = playFrom { resumePart = plan.part(at: at) ?? 0; playFrom = nil }
         player.load(s, part: resumePart)
         resumePart = 0
         player.play()
+    }
+
+    /// Reads from the sentence with the cursor (Edit menu, ⌘↩) or the one clicked (context menu). With nothing to read
+    /// after it, as right after pasting, from the start. The cursor leaves the text, so Space pauses at once.
+    @objc func playFromHere(_ sender: Any?) {
+        guard hasText else { return }
+        let at = (sender as? NSMenuItem)?.representedObject as? Int ?? textView.selectedRange().location
+        makeFirstResponder(root)
+        if let s = player.speech, s.plan.version == textVersion, s.voices == voiceMap, s.speed == speechSpeed {
+            stopListening()
+            player.seek(part: s.plan.part(at: at) ?? 0, frame: 0)
+            if !player.isPlaying { player.play() }
+            return
+        }
+        playFrom = at
+        togglePlay()
+    }
+
+    func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+        // AppKit may hand over the same menu again, with the item in it already
+        let old = menu.indexOfItem(withTarget: self, andAction: #selector(playFromHere(_:)))
+        if old >= 0 { menu.item(at: old)?.representedObject = charIndex; return menu }
+        let i = NSMenuItem(title: L("Play from Here"), action: #selector(playFromHere(_:)), keyEquivalent: "")
+        i.target = self
+        i.representedObject = charIndex
+        menu.insertItem(i, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
     }
 
     private func stopAll() {
@@ -687,6 +718,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             player.load(nil)
         }
         resumePart = 0
+        playFrom = nil
         playWhenPlanned = false
         stopListening()
         refreshControls()
@@ -950,6 +982,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     override func validateMenuItem(_ i: NSMenuItem) -> Bool {
         switch i.action {
         case #selector(saveMP3): return hasText && saving == nil
+        case #selector(playFromHere(_:)): return hasText
         case #selector(biggerText(_:)): return textSize < Self.sizes.last!
         case #selector(smallerText(_:)): return textSize > Self.sizes.first!
         case #selector(actualSizeText(_:)): return textSize != NSFont.systemFontSize

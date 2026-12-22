@@ -133,6 +133,8 @@ import UniformTypeIdentifiers
             item(L("Select All"), #selector(NSText.selectAll(_:)), "a"),
             .separator(),
             findItem,
+            .separator(),
+            item(L("Play from Here"), #selector(MainWindow.playFromHere(_:)), "\r"),
         ])
         // Text size: TextEdit's own words and keys (Format > Font > Bigger ⌘+, Smaller ⌘−; View > Actual Size ⌘0).
         // ⌘= is the same key as ⌘+ without Shift; a hidden twin takes it, as browsers do.
