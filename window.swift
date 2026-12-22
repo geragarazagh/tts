@@ -575,8 +575,18 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     /// Another text in place of the whole one is no longer the file: its name would go to the MP3.
     func textView(_ v: NSTextView, shouldChangeTextIn r: NSRange, replacementString s: String?) -> Bool {
-        if s != nil, r.location == 0, r.length > 0, r.length == v.textStorage?.length { fileName = nil; title = "TTS" }
+        if s != nil, r.location == 0, r.length > 0, r.length == v.textStorage?.length, let u = v.undoManager, !u.isUndoing, !u.isRedoing {
+            name(nil, "TTS")
+        }
         return true
+    }
+
+    /// The file's name and the window's title, which Undo gives back with the text.
+    private func name(_ file: String?, _ shown: String) {
+        let was = (fileName, title)
+        textView.undoManager?.registerUndo(withTarget: self) { w in MainActor.assumeIsolated { w.name(was.0, was.1) } }
+        fileName = file
+        title = shown
     }
 
     func textDidChange(_ n: Notification) {
