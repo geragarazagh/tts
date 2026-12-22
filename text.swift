@@ -12,6 +12,7 @@ enum TextImport {
 
     static func read(_ url: URL) throws -> String {
         let type = (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType) ?? UTType(filenameExtension: url.pathExtension)
+        guard url.isFileURL else { throw EngineError(description: url.absoluteString) }   // the readers below would fetch it
         var text: String
         if let t = type, t.conforms(to: .pdf) {
             guard let d = PDFDocument(url: url) else { throw EngineError(description: url.path) }
@@ -27,7 +28,9 @@ enum TextImport {
         } else {
             text = try NSAttributedString(url: url, options: [:], documentAttributes: nil).string
         }
-        return tidy(text)
+        text = tidy(text)
+        if text.isEmpty { throw EngineError(description: L("There is no text in this file.")) }   // it would only wipe what stands in the window
+        return text
     }
 
     /// The encoding the file names or its bytes tell; else one of the two old Windows ones. In Cyrillic a word is all
@@ -53,7 +56,10 @@ enum TextImport {
         var t = s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             .replacingOccurrences(of: "\u{2028}", with: "\n").replacingOccurrences(of: "\u{2029}", with: "\n\n")
             .replacingOccurrences(of: "\u{FFFC}", with: "").replacingOccurrences(of: "\u{00AD}", with: "")
-        t = t.replacingOccurrences(of: "[ \t]+\n", with: "\n", options: .regularExpression)
+        // Line by line, not by "[ \t]+\n": on a million spaces in a row (a padded table) that expression never ended.
+        t = t.utf8.split(separator: 10, omittingEmptySubsequences: false).map { line in
+            String(decoding: line[..<(line.lastIndex { $0 != 32 && $0 != 9 }.map(line.index(after:)) ?? line.startIndex)], as: UTF8.self)
+        }.joined(separator: "\n")
         t = t.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
         return t.trimmingCharacters(in: .whitespacesAndNewlines)
     }

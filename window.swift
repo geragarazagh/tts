@@ -71,6 +71,10 @@ final class TextView: NSTextView {
     // Bidi control characters (U+202A-U+202E, U+2066-U+2069) are stripped too: invisible to speech synthesis, and
     // hostile runs trigger layout pathologies in TextKit 1.
     override func paste(_ s: Any?) {
+        // A file copied in Finder: its text, as if dropped, not its name.
+        if let u = (NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first, MainWindow.readable(u) {
+            owner?.open(u); return
+        }
         guard let raw = NSPasteboard.general.string(forType: .string) else { pasteAsPlainText(s); return }
         let t = TextImport.stripBidiControls(raw)
         let out = t.utf16.count <= 200_000 && TextImport.looksLikeMarkdown(t) ? TextImport.tidy(TextImport.markdown(t)) : t
@@ -676,11 +680,20 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     func isFileDrag(_ s: NSDraggingInfo) -> Bool {
         s.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+            && files(s).contains(where: Self.readable)
+    }
+    private func files(_ s: NSDraggingInfo) -> [URL] {
+        s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+    /// Not a picture, a sound, a film, an archive or a folder: those have no text to read.
+    static func readable(_ u: URL) -> Bool {
+        guard let t = (try? u.resourceValues(forKeys: [.contentTypeKey]))?.contentType else { return true }
+        if TextImport.types.contains(where: { t.conforms(to: $0) }) { return true }
+        return ![UTType.image, .audiovisualContent, .archive, .folder, .volume, .application, .diskImage].contains { t.conforms(to: $0) }
     }
     func dragOperation(_ s: NSDraggingInfo) -> NSDragOperation { isFileDrag(s) ? .copy : [] }
     func drop(_ s: NSDraggingInfo) -> Bool {
-        guard let u = (s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first
-        else { return false }
+        guard let u = files(s).first(where: Self.readable) else { return false }
         open(u)
         return true
     }
