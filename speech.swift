@@ -36,6 +36,16 @@ struct Plan {
     var langs: [String] { chars.keys.sorted { chars[$0]! > chars[$1]! } }
 
     init(text: String = "", version: UInt64 = 0) { self.text = text; self.version = version }
+
+    /// The sentence at a place in the text; between two sentences, the next one; nil after the last.
+    func part(at place: Int) -> Int? {
+        var lo = 0, hi = parts.count   // the first part that ends after `place`: parts stand in the order of the text
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if parts[mid].to > place { hi = mid } else { lo = mid + 1 }
+        }
+        return lo < parts.count ? lo : nil
+    }
 }
 
 enum Speed {
