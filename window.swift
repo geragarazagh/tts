@@ -690,7 +690,14 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         // the voice of every language of the text is known (the pick after the text step comes a moment later)
         guard let plan, plan.version == textVersion, plan.langs.allSatisfy({ voiceMap[$0] != nil }) else {
             playWhenPlanned = true
-            if !planning { schedulePlan(after: 0) }
+            if let plan, plan.version == textVersion {
+                // The text is ready and its voices are not: the pick was lost with its worker. Asked once more.
+                pickVoices { [weak self] in
+                    guard let self, self.playWhenPlanned else { return }
+                    self.playWhenPlanned = false
+                    if plan.langs.allSatisfy({ self.voiceMap[$0] != nil }) { self.togglePlay() } else { self.refreshPlayer() }
+                }
+            } else if !planning { schedulePlan(after: 0) }
             refreshPlayer()
             return
         }
