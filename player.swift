@@ -199,7 +199,7 @@ import AVFoundation
             return
         }
         let pos = position
-        known = pos
+        if let t = node.lastRenderTime, t.isSampleTimeValid, node.playerTime(forNodeTime: t) != nil { known = pos }   // told by the clock
         if pos.part != s.listener { s.listen(from: pos.part) }
         if cursor.part >= s.parts.count, let t = node.lastRenderTime, let pt = node.playerTime(forNodeTime: t), Int(pt.sampleTime) >= scheduled {
             finish(); return

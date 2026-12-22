@@ -3,7 +3,8 @@
 //
 // Keys: Space plays and pauses, ← and → jump 15 seconds, whenever the text has no cursor. With the cursor in the text
 // they type as usual; a click anywhere outside the text, or Esc, takes the cursor out. ⌘↩ (Edit › Play from Here) reads
-// from the sentence with the cursor; the same item in the text's context menu, from the sentence clicked.
+// from the sentence with the cursor; the same item in the text's context menu, from the sentence clicked. The Controls
+// menu plays and jumps by ⌥⌘P, ⌥⌘← and ⌥⌘→, wherever the cursor is.
 
 import AppKit
 import UniformTypeIdentifiers
@@ -443,6 +444,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         nowPlaying.onToggle = { [weak self] in self?.togglePlay() }
         nowPlaying.onSkip = { [weak self] in self?.skip($0) }
         player.onError = { [weak self] e in self?.report(L("The sound could not start"), e) }
+        samplePlayer.onError = { [weak self] e in self?.stopListening(); self?.report(L("The sound could not start"), e) }
         samplePlayer.onEnd = { [weak self] in self?.stopListening() }
         samplePlayer.onChange = { [weak self] in self?.refreshVoices() }
     }
@@ -588,8 +590,18 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     /// Another text in place of the whole one is no longer the file: its name would go to the MP3.
     func textView(_ v: NSTextView, shouldChangeTextIn r: NSRange, replacementString s: String?) -> Bool {
-        if s != nil, r.location == 0, r.length > 0, r.length == v.textStorage?.length { fileName = nil; title = "TTS" }
+        if s != nil, r.location == 0, r.length > 0, r.length == v.textStorage?.length, let u = v.undoManager, !u.isUndoing, !u.isRedoing {
+            name(nil, "TTS")
+        }
         return true
+    }
+
+    /// The file's name and the window's title, which Undo gives back with the text.
+    private func name(_ file: String?, _ shown: String) {
+        let was = (fileName, title)
+        textView.undoManager?.registerUndo(withTarget: self) { w in MainActor.assumeIsolated { w.name(was.0, was.1) } }
+        fileName = file
+        title = shown
     }
 
     func textDidChange(_ n: Notification) {
@@ -718,6 +730,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     func togglePlay() {
         stopListening()
+        // The button says Pause while the text is still being prepared: pressed then, nothing starts.
+        if playWhenPlanned { playWhenPlanned = false; refreshPlayer(); return }
         if let s = player.speech, s.plan.version == textVersion, s.voices == voiceMap, s.speed == speechSpeed {
             player.toggle(); return
         }
@@ -730,7 +744,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                 pickVoices { [weak self] in
                     guard let self, self.playWhenPlanned else { return }
                     self.playWhenPlanned = false
-                    if plan.langs.allSatisfy({ self.voiceMap[$0] != nil }) { self.togglePlay() } else { self.refreshPlayer() }
+                    if plan.langs.allSatisfy({ self.voiceMap[$0] != nil }) { self.togglePlay() } else {
+                        self.refreshPlayer()
+                        self.report(L("Speech could not be made"), L("The voices did not answer."))
+                    }
                 }
             } else if !planning { schedulePlan(after: 0) }
             refreshPlayer()
@@ -765,6 +782,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             return
         }
         playFrom = at
+        playWhenPlanned = false
         togglePlay()
     }
 
@@ -934,7 +952,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         }
         let ready = { self.plan?.version == self.textVersion && (self.plan?.langs.allSatisfy { self.voiceMap[$0] != nil } ?? false) }
         if ready() { go() } else {
-            schedulePlan(after: 0)
+            if plan?.version == textVersion { pickVoices() } else { schedulePlan(after: 0) }   // voices lost with their worker: asked again
             Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
                 MainActor.assumeIsolated {
                     guard let self, self.saving === s else { t.invalidate(); return }
@@ -1071,8 +1089,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         case #selector(playFromHere(_:)): return hasText
         case #selector(menuPlay(_:)):
             i.title = player.isPlaying || playWhenPlanned ? L("Pause") : L("Play")
-            return hasText || player.speech != nil
-        case #selector(menuBack(_:)), #selector(menuForward(_:)): return player.speech != nil
+            return (hasText || player.speech != nil) && saving == nil
+        case #selector(menuBack(_:)), #selector(menuForward(_:)): return player.speech != nil && saving == nil
         case #selector(biggerText(_:)): return textSize < Self.sizes.last!
         case #selector(smallerText(_:)): return textSize > Self.sizes.first!
         case #selector(actualSizeText(_:)): return textSize != NSFont.systemFontSize
@@ -1137,6 +1155,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private let bar = NSProgressIndicator()
     private weak var window: NSWindow?
     private(set) var cancelled = false
+    private var finishing = false
     private var speech: Speech?
     private var watch: Timer?
     private var done: ((String?) -> Void)?
@@ -1165,6 +1184,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     }
 
     @objc private func cancelPressed() {
+        guard !finishing else { return }   // the new file is being put in place
         cancelled = true
         restore()
         watch?.invalidate()
@@ -1225,8 +1245,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                         let f = 0.9 + 0.1 * Double(k + 1) / Double(layout.count)
                         DispatchQueue.main.async { MainActor.assumeIsolated { self.bar.doubleValue = f } }
                     }
-                    // A Cancel pressed in the last moment still leaves the old file.
-                    if DispatchQueue.main.sync(execute: { MainActor.assumeIsolated { check() } }) { return "cancelled" }
+                    // A Cancel pressed until this moment leaves the old file; after it the save is done.
+                    if DispatchQueue.main.sync(execute: { MainActor.assumeIsolated { if check() { return true }; self.finishing = true; return false } }) { return "cancelled" }
                     try w.finish()
                     return nil
                 } catch { return "\(url.path)\n\(error)" }
@@ -1265,7 +1285,7 @@ extension MainWindow {
             let url = URL(fileURLWithPath: arg)
             let text: String
             do { text = TextImport.stripBidiControls(try TextImport.read(url)) } catch {
-                return r.end("error", "This file could not be read: \(url.path): \(error.localizedDescription)")
+                return r.end("error", "This file could not be read: \(url.path): \((error as? EngineError)?.description ?? error.localizedDescription)")
             }
             if cmd == "open" {
                 open(url)
