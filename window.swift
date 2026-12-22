@@ -131,6 +131,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private var textVersion: UInt64 = 1
     private var storageObserver: Any?
     private var planning = false
+    private var planError: String?
     private var playWhenPlanned = false
     private var chosen: [String: String] = [:]      // language -> voice id, the person's choices
     private var gender = 2                          // 1 male, 2 female: for languages without a choice
@@ -613,6 +614,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         if plan?.version == version || planning { return }
         let content = textView.string
         planning = true
+        planError = nil
         var p = Plan(version: version)
         Engine.shared.plan(content, paragraph: { lang, sentences in
             let l = lang ?? "en"
@@ -626,6 +628,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             guard let self else { return }
             self.planning = false
             guard version == self.textVersion else { self.makePlan(); return }
+            if let err, self.saving != nil { self.playWhenPlanned = false; self.planError = err; return }   // the save says it
             if let err { self.playWhenPlanned = false; self.report(L("Speech could not be made"), err); return }
             self.plan = p
             self.pickVoices {
@@ -731,7 +734,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             refreshPlayer()
             return
         }
-        guard !plan.parts.isEmpty else { return }
+        guard !plan.parts.isEmpty else { refreshPlayer(); report(L("There is nothing to read"), L("The text has no letters or numbers.")); return }
         let s: Speech
         if let p = pending, p.plan.version == plan.version, p.voices == voiceMap, p.speed == speechSpeed { s = p }
         else {
@@ -899,24 +902,31 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         refreshControls()
         func go() {
             guard let plan, plan.version == textVersion else { saveDone(url, L("The text changed")); return }
+            guard !plan.parts.isEmpty else { saveDone(url, L("The text has no letters or numbers.")); return }   // it was an MP3 of nothing
             let speech: Speech
             if let cur = player.speech ?? pending, cur.plan.version == plan.version, cur.voices == voiceMap, cur.speed == speechSpeed { speech = cur }
             else {
                 guard let n = try? Speech(plan: plan, voices: voiceMap, speed: speechSpeed) else { saveDone(url, "Speech"); return }
                 attach(n); pending?.cancel(); pending = n; speech = n
             }
+            speech.retryFailed()
             s.save(speech, to: url, title: url.deletingPathExtension().lastPathComponent) { [weak self] in self?.saveDone(url, $0) }
         }
         let ready = { self.plan?.version == self.textVersion && (self.plan?.langs.allSatisfy { self.voiceMap[$0] != nil } ?? false) }
         if ready() { go() } else {
             if plan?.version == textVersion { pickVoices() } else { schedulePlan(after: 0) }   // voices lost with their worker: asked again
+            planError = nil
+            var waited = 0
             Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
                 MainActor.assumeIsolated {
                     guard let self, self.saving === s else { t.invalidate(); return }
                     // Cancel pressed before the text step and the voices were ready: the sheet has no `done` to call
                     // yet, so this wait ends the save (it stayed up for ever when the text step failed).
                     if s.cancelled { t.invalidate(); self.saveDone(url, "cancelled"); return }
-                    if ready() { t.invalidate(); go() }
+                    if ready() { t.invalidate(); go(); return }
+                    if let e = self.planError, !self.planning { t.invalidate(); self.saveDone(url, e); return }
+                    if self.plan?.version == self.textVersion { waited += 1 }
+                    if waited > 600 { t.invalidate(); self.saveDone(url, L("The voices did not answer.")) }   // 30 s
                 }
             }
         }
@@ -927,6 +937,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         saving?.close()
         saving = nil
         cliSave?(err); cliSave = nil
+        if err == nil { lastProblem = nil }
         if let err, err != "cancelled" { report(L("The MP3 could not be saved"), err) }
         refreshControls()
     }
@@ -1116,6 +1127,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private weak var window: NSWindow?
     private(set) var cancelled = false
     private var finishing = false
+    private var activity: NSObjectProtocol?
     private var speech: Speech?
     private var watch: Timer?
     private var done: ((String?) -> Void)?
@@ -1151,13 +1163,18 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         done?("cancelled"); done = nil
     }
 
-    func close() { watch?.invalidate(); window?.endSheet(sheet) }
+    func close() {
+        watch?.invalidate(); window?.endSheet(sheet)
+        if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
+    }
 
     private func restore() { speech?.concurrency = 2; speech?.ahead = 600 }
 
     func save(_ s: Speech, to url: URL, title: String, done: @escaping (String?) -> Void) {
         speech = s
         self.done = done
+        // A long save goes on with the window hidden and nobody at the Mac: no App Nap, no idle sleep.
+        activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Saving an MP3")
         s.ahead = .infinity
         s.concurrency = Engine.limit
         let total = Double(max(1, s.parts.count))
@@ -1180,7 +1197,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     private func encode(_ s: Speech, to url: URL, title: String) {
         if let p = s.parts.indices.first(where: { s.isFailed($0) }) {
-            done?("«\(s.parts[p].text.prefix(80))»"); done = nil; return
+            done?("«\(s.parts[p].text.prefix(80))»\n\(s.failure(p))"); done = nil; return
         }
         guard let layout = s.layout() else { done?("incomplete"); done = nil; return }
         let file = s.file
