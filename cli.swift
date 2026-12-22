@@ -13,7 +13,11 @@ private let cliName = "tts-cli"
 private var ttsID: String { ttsAppBundle.bundleIdentifier ?? "com.geragaraza.tts" }
 private var ttsVersion: String { ttsAppBundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
+/// Standard input handed over as a file: gone however the command ends.
+nonisolated(unsafe) private var handedOver: URL?
+
 private func fail(_ s: String) -> Never {
+    if let d = handedOver { try? FileManager.default.removeItem(at: d) }
     FileHandle.standardError.write(Data((s + "\n").utf8))
     exit(1)
 }
@@ -100,7 +104,7 @@ private func one(_ command: String, timeout: Double = 10) -> String {
            \(cliName) voices [--json]               the voices the list shows for the text's language
            \(cliName) voice [NAME]                  prints or chooses the voice («Voice 2», «Milena»)
            \(cliName) sample [NAME]                 plays a voice's sample, the chosen one by default; again stops it
-           \(cliName) save FILE.mp3                 saves the speech as MP3 (Save MP3…)
+           \(cliName) save FILE.mp3                 saves the speech as a new MP3 (Save MP3…)
            \(cliName) update                        checks for an update now and installs it (Check for Updates…)
            \(cliName) --version | --help
     Text to audio without the window: \(script) --help
@@ -167,11 +171,11 @@ private func one(_ command: String, timeout: Double = 10) -> String {
             guard let text = String(data: data, encoding: .utf8) else { fail("Standard input is not UTF-8 text.") }
             // Handed over as a private file in this user's temp folder, removed once the window has read it.
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tts-cli-\(UUID().uuidString)")
+            handedOver = dir
             do {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 try Data(text.utf8).write(to: dir.appendingPathComponent("text.txt"))
             } catch { fail("Could not hand the text over: \(error.localizedDescription)") }
-            defer { try? FileManager.default.removeItem(at: dir) }
             if !running() { launch() }
             let r = one("paste \(dir.appendingPathComponent("text.txt").path)", timeout: 60)
             try? FileManager.default.removeItem(at: dir)
@@ -236,6 +240,8 @@ private func one(_ command: String, timeout: Double = 10) -> String {
     case "save":
         guard tail.count == 1 else { fail(usage) }
         let path = URL(fileURLWithPath: tail[0]).standardizedFileURL.path
+        // The window's panel asks before it replaces a file; here nobody would be asked.
+        if FileManager.default.fileExists(atPath: path) { fail("\(path) is there already: remove it or give another name.") }
         var state = "", last = ""
         guard controlRequest("save \(path)", timeout: 6 * 3600, { s, t in
             state = s; last = t
