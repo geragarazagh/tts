@@ -861,13 +861,11 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     }
 
     private func saveDone(_ url: URL, _ err: String?) {
-        // Only a file this save began writing is removed: a save that failed or was cancelled before the encoding left
-        // whatever was at that path (the file Save's panel asked to replace, or any file `tts-cli save` named) untouched.
-        let wrote = saving?.writing ?? false
+        // MP3Writer puts the finished file in place whole, so a save that failed or was cancelled left whatever stood there.
         saving?.close()
         saving = nil
         cliSave?(err); cliSave = nil
-        if let err { if wrote { try? FileManager.default.removeItem(at: url) }; if err != "cancelled" { report(L("The MP3 could not be saved"), err) } }
+        if let err, err != "cancelled" { report(L("The MP3 could not be saved"), err) }
         refreshControls()
     }
 
@@ -1033,7 +1031,6 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private let bar = NSProgressIndicator()
     private weak var window: NSWindow?
     private(set) var cancelled = false
-    private(set) var writing = false   // the encoding has started: the file at the destination is this save's own
     private var speech: Speech?
     private var watch: Timer?
     private var done: ((String?) -> Void)?
@@ -1102,7 +1099,6 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         guard let layout = s.layout() else { done?("incomplete"); done = nil; return }
         let file = s.file
         let check = { [weak self] () -> Bool in self?.cancelled ?? true }
-        writing = true
         DispatchQueue.global(qos: .userInitiated).async {
             let r: String? = {
                 do {
@@ -1123,6 +1119,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                         let f = 0.9 + 0.1 * Double(k + 1) / Double(layout.count)
                         DispatchQueue.main.async { MainActor.assumeIsolated { self.bar.doubleValue = f } }
                     }
+                    // A Cancel pressed in the last moment still leaves the old file.
+                    if DispatchQueue.main.sync(execute: { MainActor.assumeIsolated { check() } }) { return "cancelled" }
                     try w.finish()
                     return nil
                 } catch { return "\(url.path)\n\(error)" }
