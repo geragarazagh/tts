@@ -13,6 +13,8 @@ import AVFoundation
     private(set) var isPlaying = false
     private(set) var isWaiting = false               // playing, but the next sound is still being spoken
     private var segments: [(start: Int, part: Int, frame: Int, count: Int)] = []   // what the node got, in its samples
+    /// The place at the last tick: when the output goes, the node's clock goes with it and cannot say.
+    private var known: (part: Int, frame: Int)?
     private var cursor = (part: 0, frame: 0)        // the next sound to hand to the node
     private var scheduled = 0                        // node samples handed over
     private var timer: Timer?
@@ -119,6 +121,7 @@ import AVFoundation
 
     private func startNode() {
         stopNode()
+        known = nil
         cursor = (part, frame)
         scheduled = 0
         segments = []
@@ -195,6 +198,7 @@ import AVFoundation
             return
         }
         let pos = position
+        known = pos
         if pos.part != s.listener { s.listen(from: pos.part) }
         if cursor.part >= s.parts.count, let t = node.lastRenderTime, let pt = node.playerTime(forNodeTime: t), Int(pt.sampleTime) >= scheduled {
             finish(); return
@@ -211,7 +215,7 @@ import AVFoundation
 
     private func outputChanged() {
         // headphones in or out: the engine stops; carry on from where it was
-        let pos = position, playing = isPlaying
+        let playing = isPlaying, pos = playing ? known ?? position : position
         isPlaying = false
         stopNode()
         part = pos.part; frame = pos.frame
