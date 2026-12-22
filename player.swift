@@ -20,6 +20,7 @@ import AVFoundation
     private var timer: Timer?
     var onChange: (() -> Void)?
     var onEnd: (() -> Void)?
+    var onError: ((String) -> Void)?
 
     init() {
         engine.attach(node)
@@ -128,7 +129,7 @@ import AVFoundation
         isWaiting = false
         if !engine.isRunning {
             engine.prepare()
-            do { try engine.start() } catch { isPlaying = false; return }
+            do { try engine.start() } catch { isPlaying = false; onError?(error.localizedDescription); return }
         }
         topUp()
         if scheduled > 0 { node.play() } else { isWaiting = true }
