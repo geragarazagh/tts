@@ -3,6 +3,7 @@
 //
 // Keys: Space plays and pauses, ← and → jump 15 seconds, whenever the text has no cursor. With the cursor in the text
 // they type as usual; a click anywhere outside the text, or Esc, takes the cursor out.
+// The Controls menu does the same by ⌥⌘P, ⌥⌘← and ⌥⌘→, wherever the cursor is.
 
 import AppKit
 import UniformTypeIdentifiers
