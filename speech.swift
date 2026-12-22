@@ -46,6 +46,15 @@ struct Plan {
         }
         return lo < parts.count ? lo : nil
     }
+
+    /// Where a sentence that began at `place` begins after an edit; `edited` is the changed range as it is now, `delta`
+    /// by how much the text grew. What is typed right before the sentence belongs to it; a sentence whose beginning was
+    /// replaced begins where the change does, so a wholly new text begins at 0.
+    static func moved(_ place: Int, edited: NSRange, delta: Int) -> Int {
+        let oldEnd = edited.location + edited.length - delta
+        if place <= edited.location { return place }
+        return place >= oldEnd ? place + delta : edited.location
+    }
 }
 
 enum Speed {

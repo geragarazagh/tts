@@ -138,6 +138,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private var listening: String?                  // the voice whose sample plays
     private var playFrom: Int?                      // Play from Here: the place in the text, until the speech starts
     private var resumePart = 0                      // where Play goes on after the voice or speed changed while paused
+    private var resumeAt: Int?                      // ...and after an edit: where the sentence heard last begins in the text
+    private var resumeTaken: UInt64 = 0             // the text version it was taken from the speech at
     private var saving: Saving?
     private var fileName: String?
     private var planTimer: Timer?
@@ -294,6 +296,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                     s.removeAttribute(.writingDirection, range: s.editedRange)
                 }
                 guard let self, s === self.textView.textStorage, s.editedMask.contains(.editedCharacters) else { return }
+                self.keepPlace(edited: s.editedRange, delta: s.changeInLength)
                 Direction.fix(s, around: s.editedRange)
             }
         }
@@ -576,11 +579,29 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     func textDidChange(_ n: Notification) {
         textVersion &+= 1
+        let at = resumeAt
         stopAll()
+        resumeAt = at
         plan = nil
         refreshControls()
         textView.needsDisplay = true
         schedulePlan()
+    }
+
+    /// An edit stops the reading, but not its place: a mistake heard is put right, and Play goes on from the same
+    /// sentence, marked meanwhile. Called at every change of the text's storage, before textDidChange stops the
+    /// speech: the first one finds the sentence being heard, the next ones (there may be several before textDidChange)
+    /// move its place.
+    private func keepPlace(edited: NSRange, delta: Int) {
+        if resumeTaken != textVersion, let s = player.speech ?? pending, s.plan.version == textVersion {
+            resumeTaken = textVersion
+            let p = player.speech != nil ? player.position.part : resumePart
+            resumeAt = p > 0 && p < s.parts.count ? s.parts[p].from : nil
+        }
+        if let at = resumeAt {
+            let now = Plan.moved(at, edited: edited, delta: delta)
+            resumeAt = now > 0 ? now : nil
+        }
     }
 
     /// The text step runs when typing stops for a moment, so Play starts at once.
@@ -612,6 +633,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             guard version == self.textVersion else { self.makePlan(); return }
             if let err { self.playWhenPlanned = false; self.report(L("Speech could not be made"), err); return }
             self.plan = p
+            if let at = self.resumeAt { self.resumePart = p.part(at: at) ?? 0 }
             self.pickVoices {
                 if self.playWhenPlanned { self.playWhenPlanned = false; self.togglePlay() }
             }
@@ -697,6 +719,9 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         if let at = playFrom { resumePart = plan.part(at: at) ?? 0; playFrom = nil }
         player.load(s, part: resumePart)
         resumePart = 0
+        let part = resumePart
+        resumePart = 0; resumeAt = nil
+        player.load(s, part: part)
         player.play()
     }
 
@@ -739,6 +764,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         }
         resumePart = 0
         playFrom = nil
+        resumePart = 0; resumeAt = nil
         playWhenPlanned = false
         stopListening()
         refreshControls()
@@ -931,9 +957,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     private var highlighted: NSRange?
 
-    /// The sentence being read is marked in the text, which scrolls to keep it in view. Shown while playing and while
-    /// paused in the middle; gone when the text has played to its end (the player goes back to the start then, and
-    /// jumping the view to the top would only lose the reader's place).
+    /// The sentence being read is marked in the text, which scrolls to keep it in view. Shown while playing, while
+    /// paused in the middle and, without scrolling, after an edit, where Play goes on; gone when the text has played to
+    /// its end (the player goes back to the start then, and jumping the view to the top would only lose the reader's
+    /// place).
     private func refreshHighlight() {
         var r: NSRange?
         let len = textView.textStorage?.length ?? 0
@@ -944,6 +971,9 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                 let range = NSRange(location: p.from, length: p.to - p.from)
                 if NSMaxRange(range) <= len { r = range }
             }
+        } else if resumeAt != nil, resumePart > 0, let plan, plan.version == textVersion {
+            let p = plan.parts[resumePart]
+            r = NSRange(location: p.from, length: p.to - p.from)
         }
         guard r != highlighted else { return }
         guard let lm = textView.layoutManager else { return }
@@ -955,7 +985,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         highlighted = r
         if let r {
             lm.addTemporaryAttribute(.backgroundColor, value: Self.highlightColor, forCharacterRange: r)
-            follow(r, always: false)
+            if player.speech != nil { follow(r, always: false) }
         }
     }
 
