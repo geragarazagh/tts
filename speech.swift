@@ -36,6 +36,25 @@ struct Plan {
     var langs: [String] { chars.keys.sorted { chars[$0]! > chars[$1]! } }
 
     init(text: String = "", version: UInt64 = 0) { self.text = text; self.version = version }
+
+    /// The sentence at a place in the text; between two sentences, the next one; nil after the last.
+    func part(at place: Int) -> Int? {
+        var lo = 0, hi = parts.count   // the first part that ends after `place`: parts stand in the order of the text
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if parts[mid].to > place { hi = mid } else { lo = mid + 1 }
+        }
+        return lo < parts.count ? lo : nil
+    }
+
+    /// Where a sentence that began at `place` begins after an edit; `edited` is the changed range as it is now, `delta`
+    /// by how much the text grew. What is typed right before the sentence belongs to it; a sentence whose beginning was
+    /// replaced begins where the change does, so a wholly new text begins at 0.
+    static func moved(_ place: Int, edited: NSRange, delta: Int) -> Int {
+        let oldEnd = edited.location + edited.length - delta
+        if place <= edited.location { return place }
+        return place >= oldEnd ? place + delta : edited.location
+    }
 }
 
 enum Speed {
