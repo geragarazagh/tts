@@ -731,6 +731,9 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     }
 
     @objc private func playPressed() { togglePlay() }
+    @objc func menuPlay(_ s: Any?) { togglePlay() }
+    @objc func menuBack(_ s: Any?) { skip(-15) }
+    @objc func menuForward(_ s: Any?) { skip(15) }
     @objc private func back() { skip(-15) }
     @objc private func forward() { skip(15) }
 
@@ -990,6 +993,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     override func validateMenuItem(_ i: NSMenuItem) -> Bool {
         switch i.action {
         case #selector(saveMP3): return hasText && saving == nil
+        case #selector(menuPlay(_:)):
+            i.title = player.isPlaying || playWhenPlanned ? L("Pause") : L("Play")
+            return hasText || player.speech != nil
+        case #selector(menuBack(_:)), #selector(menuForward(_:)): return player.speech != nil
         case #selector(biggerText(_:)): return textSize < Self.sizes.last!
         case #selector(smallerText(_:)): return textSize > Self.sizes.first!
         case #selector(actualSizeText(_:)): return textSize != NSFont.systemFontSize
