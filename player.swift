@@ -3,6 +3,7 @@
 // the slots before it plus that frame, exact for what is spoken and estimated for the rest.
 
 import AVFoundation
+import CoreAudio
 
 @MainActor final class Player {
     private let engine = AVAudioEngine()
@@ -130,6 +131,7 @@ import AVFoundation
         if !engine.isRunning {
             engine.prepare()
             do { try engine.start() } catch { isPlaying = false; onError?(error.localizedDescription); return }
+            device = engine.outputNode.auAudioUnit.deviceID
         }
         topUp()
         if scheduled > 0 { node.play() } else { isWaiting = true }
@@ -215,12 +217,25 @@ import AVFoundation
     }
 
     private func outputChanged() {
-        // headphones in or out: the engine stops; carry on from where it was
+        // Another output: the engine stops. Headphones put on: carry on from where it was. Headphones gone: stay paused, as
+        // Apple's players do, or a private text would go on over the loudspeaker.
         let playing = isPlaying, pos = playing ? known ?? position : position
         isPlaying = false
         stopNode()
         part = pos.part; frame = pos.frame
-        if playing { play() }
+        if playing, Self.isThere(device) { play(); return }
+        timer?.invalidate(); timer = nil
+        isWaiting = false
+        onChange?()
+    }
+
+    /// What it plays through since the engine started.
+    var device = AudioDeviceID(0)
+    private static func isThere(_ d: AudioDeviceID) -> Bool {
+        var alive: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
+        var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsAlive, mScope: kAudioObjectPropertyScopeGlobal,
+                                           mElement: kAudioObjectPropertyElementMain)
+        return AudioObjectGetPropertyData(d, &a, 0, nil, &size, &alive) == noErr && alive != 0
     }
 
     func shutDown() {
