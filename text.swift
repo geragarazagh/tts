@@ -30,18 +30,23 @@ enum TextImport {
         return tidy(text)
     }
 
-    /// The encoding the file names or its bytes tell; else Foundation's own guess among the two old Windows ones, Western
-    /// and Cyrillic (a German text was once read with Cyrillic letters for its umlauts).
+    /// The encoding the file names or its bytes tell; else one of the two old Windows ones. In Cyrillic a word is all
+    /// letters over 0x7F, in Western languages an accented letter stands among plain ones: the words themselves say which.
     static func plain(_ url: URL) throws -> String {
         var enc = String.Encoding.utf8
         if let t = try? String(contentsOf: url, usedEncoding: &enc) { return t }
-        let data = try Data(contentsOf: url)
-        var out: NSString?
-        let found = NSString.stringEncoding(for: data, encodingOptions: [
-            .suggestedEncodingsKey: [String.Encoding.windowsCP1251.rawValue, String.Encoding.windowsCP1252.rawValue],
-            .useOnlySuggestedEncodingsKey: true], convertedString: &out, usedLossyConversion: nil)
-        if found != 0, let out { return out as String }
-        return try String(contentsOf: url, encoding: .windowsCP1251)
+        let d = try Data(contentsOf: url)
+        var whole = 0, mixed = 0, high = 0, low = 0
+        func word() { if high + low > 1, high > 0 { if low == 0 { whole += 1 } else { mixed += 1 } }; high = 0; low = 0 }
+        for b in d.prefix(200_000) {
+            switch b {
+            case 0x41...0x5A, 0x61...0x7A: low += 1
+            case 0xC0...0xFF, 0xA8, 0xB8, 0xAA, 0xBA, 0xAF, 0xBF, 0xB2, 0xB3: high += 1
+            default: word()
+            }
+        }
+        word()
+        return try String(contentsOf: url, encoding: mixed > whole ? .windowsCP1252 : .windowsCP1251)
     }
 
     static func tidy(_ s: String) -> String {
