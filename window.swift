@@ -134,6 +134,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private var speechSpeed = Speed.standard
     private let player = Player()
     private let samplePlayer = Player()
+    private let nowPlaying = NowPlaying()           // ⏯, headphones, Control Center (nowplaying.swift)
     private var samples: [String: Speech] = [:]     // voice + speed -> its sample, spoken once a session
     private var listening: String?                  // the voice whose sample plays
     private var playFrom: Int?                      // Play from Here: the place in the text, until the speech starts
@@ -434,6 +435,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         ])
 
         player.onChange = { [weak self] in self?.refreshPlayer() }
+        nowPlaying.onPlay = { [weak self] in if let self, !self.player.isPlaying { self.togglePlay() } }
+        nowPlaying.onPause = { [weak self] in if let self, self.player.isPlaying { self.togglePlay() } }
+        nowPlaying.onToggle = { [weak self] in self?.togglePlay() }
+        nowPlaying.onSkip = { [weak self] in self?.skip($0) }
         samplePlayer.onEnd = { [weak self] in self?.stopListening() }
         samplePlayer.onChange = { [weak self] in self?.refreshVoices() }
     }
@@ -550,9 +555,9 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         if wasPlaying {
             player.load(new, part: at)
         } else {
+            pending = new           // first: with neither, Now Playing would be given up
             player.load(nil)
             resumePart = at
-            pending = new
         }
         refreshControls()
     }
@@ -946,8 +951,13 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         backButton.isEnabled = has
         forwardButton.isEnabled = has
         if has {
-            timeLabel.stringValue = "\(clock(Double(player.now) / Double(Speech.rate))) / \(clock(Double(player.total) / Double(Speech.rate)))"
+            let now = Double(player.now) / Double(Speech.rate), total = Double(player.total) / Double(Speech.rate)
+            timeLabel.stringValue = "\(clock(now)) / \(clock(total))"
+            nowPlaying.show(NowPlayingState(running: player.isPlaying && !player.isWaiting, playing: player.isPlaying,
+                                            elapsed: now, total: total, at: ProcessInfo.processInfo.systemUptime))
         } else {
+            // a voice or speed changed while paused waits for Play with no speech loaded: the controls stay
+            if pending == nil { nowPlaying.show(nil) }
             timeLabel.stringValue = playWhenPlanned ? "–:–– / –:––" : "0:00 / 0:00"
         }
         refreshHighlight()
@@ -1062,6 +1072,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     func shutDown() {
         if let o = storageObserver { NotificationCenter.default.removeObserver(o); storageObserver = nil }
+        nowPlaying.show(nil)
         player.shutDown()
         samplePlayer.shutDown()
         player.speech?.cancel(); pending?.cancel()

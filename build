@@ -39,7 +39,7 @@ swiftc -O -target arm64-apple-macos$min -module-name TTS -parse-as-library \
   -I vendor/lame/include -L vendor/lame/lib -F vendor -framework Sparkle -licucore \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   -o "$app/Contents/MacOS/TTS" app.swift common.swift window.swift engine.swift speech.swift player.swift \
-  text.swift mp3.swift updates.swift voices.swift control.swift cli.swift 2>&1 | grep -E "error" || true
+  text.swift mp3.swift nowplaying.swift updates.swift voices.swift control.swift cli.swift 2>&1 | grep -E "error" || true
 [ -x "$app/Contents/MacOS/TTS" ]
 
 # Icon, as STT: icon.swift draws the picture, Icon Composer's format, actool compiles it (see STT's build for why
