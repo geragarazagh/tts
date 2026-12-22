@@ -549,13 +549,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         guard let new = try? Speech(plan: s.plan, voices: voiceMap, speed: speechSpeed) else { return }
         s.cancel()
         attach(new)
-        if wasPlaying {
-            player.load(new, part: at)
-        } else {
-            player.load(nil)
-            resumePart = at
-            pending = new
-        }
+        // Paused, it waits at the same sentence: the time, the mark and the buttons stay, nothing is spoken before Play.
+        player.load(new, part: at, speak: wasPlaying)
         refreshControls()
     }
 

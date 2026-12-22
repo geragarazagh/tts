@@ -33,12 +33,12 @@ import CoreAudio
 
     var volume: Float { get { engine.mainMixerNode.outputVolume } set { engine.mainMixerNode.outputVolume = newValue } }
 
-    /// A new speech, from part `p` (its start).
-    func load(_ s: Speech?, part p: Int = 0) {
+    /// A new speech, from part `p` (its start). `speak` false: it waits there, and nothing is spoken before Play.
+    func load(_ s: Speech?, part p: Int = 0, speak: Bool = true) {
         stopNode()
         speech = s
         part = max(0, min(p, (s?.parts.count ?? 1) - 1)); frame = 0
-        s?.listen(from: part)
+        if speak || isPlaying { s?.listen(from: part) }
         if isPlaying { startNode() }
         onChange?()
     }
@@ -67,6 +67,7 @@ import CoreAudio
 
     func play() {
         guard let s = speech, !s.parts.isEmpty else { return }
+        s.listen(from: part)
         isPlaying = true
         startNode()
         timer?.invalidate()
@@ -97,7 +98,8 @@ import CoreAudio
         onChange?()
     }
 
-    /// Seconds back or forward as heard. Back lands at the start of a sentence not spoken yet at this speed;
+    /// Seconds back or forward as heard. Over sentences not spoken yet at this speed back goes by their estimate, and
+    /// lands at the start of the one where the seconds are up;
     /// forward never goes past what is spoken.
     func skip(seconds: Double) {
         guard let s = speech else { return }
@@ -107,6 +109,7 @@ import CoreAudio
             p -= 1
             if !s.isDone(p) { f = 0; break }
             f += s.slot(p)
+            if !s.isDone(p), f >= 0 { f = 0 }
         }
         f = max(0, f)
         while p < s.parts.count {
