@@ -429,6 +429,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         ])
 
         player.onChange = { [weak self] in self?.refreshPlayer() }
+        player.onError = { [weak self] e in self?.report(L("The sound could not start"), e) }
         samplePlayer.onEnd = { [weak self] in self?.stopListening() }
         samplePlayer.onChange = { [weak self] in self?.refreshVoices() }
     }
@@ -641,8 +642,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             let all = NSRange(location: 0, length: textView.textStorage?.length ?? 0)
             textView.breakUndoCoalescing()
             if textView.shouldChangeText(in: all, replacementString: t) {
+                textView.textStorage?.beginEditing()   // one edit: the directions of its paragraphs are set at its end
                 textView.textStorage?.replaceCharacters(in: all, with: t)
                 textView.textStorage?.setAttributes(textView.typingAttributes, range: NSRange(location: 0, length: textView.textStorage?.length ?? 0))
+                textView.textStorage?.endEditing()
                 textView.didChangeText()
             }
             textView.setSelectedRange(NSRange(location: 0, length: 0))
