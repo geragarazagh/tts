@@ -754,8 +754,17 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     @objc func menuPlay(_ s: Any?) { togglePlay() }
     @objc func menuBack(_ s: Any?) { skip(-15) }
     @objc func menuForward(_ s: Any?) { skip(15) }
-    @objc private func back() { skip(-15) }
-    @objc private func forward() { skip(15) }
+    @objc func menuFaster(_ s: Any?) { step(Speed.step) }
+    @objc func menuSlower(_ s: Any?) { step(-Speed.step) }
+    private func step(_ by: Double) {
+        speedSlider.doubleValue = Speed.round(speedSlider.doubleValue + by)
+        speedChanged()
+    }
+    @objc private func back() { makeFirstResponder(root); skip(-15) }
+    @objc private func forward() { makeFirstResponder(root); skip(15) }
+
+    /// Find, with the cursor out of the text (after Play or an opened file), is still the text's.
+    @objc func performFindPanelAction(_ s: Any?) { textView.performFindPanelAction(s) }
 
     func skip(_ s: Double) {
         guard player.speech != nil else { return }
@@ -1015,7 +1024,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         case #selector(saveMP3): return hasText && saving == nil
         case #selector(menuPlay(_:)):
             i.title = player.isPlaying || playWhenPlanned ? L("Pause") : L("Play")
-            return (hasText || player.speech != nil) && saving == nil
+            return (hasText || player.speech != nil) && (saving == nil || player.isPlaying)   // a voice heard can be stopped under the sheet
+        case #selector(menuFaster(_:)): return speedSlider.doubleValue < Speed.max - 0.01 && saving == nil
+        case #selector(menuSlower(_:)): return speedSlider.doubleValue > Speed.min + 0.01 && saving == nil
+        case #selector(performFindPanelAction(_:)): return textView.validateMenuItem(i)
         case #selector(menuBack(_:)), #selector(menuForward(_:)): return player.speech != nil && saving == nil
         case #selector(biggerText(_:)): return textSize < Self.sizes.last!
         case #selector(smallerText(_:)): return textSize > Self.sizes.first!

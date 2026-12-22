@@ -149,10 +149,14 @@ import UniformTypeIdentifiers
         ])
         // The player by keys from inside the text too, where Space and the arrows type.
         let left = String(Character(UnicodeScalar(NSLeftArrowFunctionKey)!)), right = String(Character(UnicodeScalar(NSRightArrowFunctionKey)!))
+        let up = String(Character(UnicodeScalar(NSUpArrowFunctionKey)!)), down = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
         _ = sub(L("Controls"), [
             item(L("Play"), #selector(MainWindow.menuPlay(_:)), "p", [.command, .option]),
             item(L("Back 15 Seconds"), #selector(MainWindow.menuBack(_:)), left, [.command, .option]),
             item(L("Forward 15 Seconds"), #selector(MainWindow.menuForward(_:)), right, [.command, .option]),
+            .separator(),
+            item(L("Faster"), #selector(MainWindow.menuFaster(_:)), up, [.command, .option]),
+            item(L("Slower"), #selector(MainWindow.menuSlower(_:)), down, [.command, .option]),
         ])
         let win = sub(L("Window"), [
             item(L("Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
