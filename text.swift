@@ -24,14 +24,7 @@ enum TextImport {
             text = try plain(url)
             if looksLikeMarkdown(text) { text = markdown(text) }
         } else {
-            var name = url, copy: URL?
-            defer { if let copy { try? FileManager.default.removeItem(at: copy) } }
-            if let t = type, t.conforms(to: .html), let bare = withoutLinksOut(try Data(contentsOf: url)) {
-                name = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).html")
-                copy = name
-                try bare.write(to: name)
-            }
-            text = try NSAttributedString(url: name, options: [:], documentAttributes: nil).string
+            text = try NSAttributedString(url: url, options: [:], documentAttributes: nil).string
         }
         return tidy(text)
     }
@@ -48,14 +41,6 @@ enum TextImport {
             .useOnlySuggestedEncodingsKey: true], convertedString: &out, usedLossyConversion: nil)
         if found != 0, let out { return out as String }
         return try String(contentsOf: url, encoding: .windowsCP1251)
-    }
-
-    /// AppKit's HTML reader loads a page's pictures and styles from the network; the text needs none of them, and the app
-    /// is offline. The tags that load go, byte for byte, so the page's own encoding holds.
-    static func withoutLinksOut(_ d: Data) -> Data? {
-        guard let s = String(data: d, encoding: .isoLatin1) else { return nil }
-        let tags = "(?is)<(script|style|iframe|object|video|audio|svg)\\b.*?</\\1\\s*>|<(img|link|source|embed|input|base|frame|image|track|script|iframe|object|video|audio)\\b[^>]*>|<meta[^>]*http-equiv\\s*=\\s*[\"']?refresh[^>]*>|\\sstyle\\s*=\\s*(\"[^\"]*\"|'[^']*')|\\sbackground\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)"
-        return s.replacingOccurrences(of: tags, with: "", options: .regularExpression).data(using: .isoLatin1)
     }
 
     static func tidy(_ s: String) -> String {
