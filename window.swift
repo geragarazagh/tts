@@ -896,10 +896,14 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         refreshPlayer()
     }
 
+    private var shownPlaying: Bool?
     private func refreshPlayer() {
         let playing = player.isPlaying || playWhenPlanned
-        playButton.image = symbol(playing ? "pause.fill" : "play.fill", playing ? L("Pause") : L("Play"), size: 22)
-        playButton.toolTip = playing ? L("Pause") : L("Play")
+        if shownPlaying != playing {   // asked thirty times a second while reading
+            shownPlaying = playing
+            playButton.image = symbol(playing ? "pause.fill" : "play.fill", playing ? L("Pause") : L("Play"), size: 22)
+            playButton.toolTip = playing ? L("Pause") : L("Play")
+        }
         let has = player.speech != nil
         backButton.isEnabled = has
         forwardButton.isEnabled = has
