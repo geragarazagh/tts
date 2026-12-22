@@ -631,9 +631,14 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     func open(_ url: URL) {
         do {
             let t = TextImport.stripBidiControls(try TextImport.read(url))
-            textVersion &+= 1
-            stopAll()
-            textView.string = t
+            // As a paste over the whole text, so ⌘Z brings back what stood there.
+            let all = NSRange(location: 0, length: textView.textStorage?.length ?? 0)
+            textView.breakUndoCoalescing()
+            if textView.shouldChangeText(in: all, replacementString: t) {
+                textView.textStorage?.replaceCharacters(in: all, with: t)
+                textView.textStorage?.setAttributes(textView.typingAttributes, range: NSRange(location: 0, length: textView.textStorage?.length ?? 0))
+                textView.didChangeText()
+            }
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             textView.scrollToBeginningOfDocument(nil)
             fileName = url.deletingPathExtension().lastPathComponent
