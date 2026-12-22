@@ -84,6 +84,7 @@ enum TextImport {
         var out = ""
         var lastBlock: Int?
         var lastWasListItem = false
+        var lastItem: Int?
         for run in a.runs {
             let intent = run.presentationIntent
             let block = intent?.components.first?.identity
@@ -92,7 +93,10 @@ enum TextImport {
                 out += (isItem && lastWasListItem) ? "\n" : "\n\n"
             }
             // The numbers of an ordered list are its text too.
-            if block != lastBlock, let c = intent?.components, c.count > 1, case .listItem(let n) = c[1].kind, c.count > 2, case .orderedList = c[2].kind { out += "\(n). " }
+            if block != lastBlock, let c = intent?.components, c.count > 1, case .listItem(let n) = c[1].kind, c.count > 2, case .orderedList = c[2].kind, c[1].identity != lastItem {
+                lastItem = c[1].identity   // an item of two paragraphs has one number
+                out += "\(n). "
+            }
             if let b = block { lastBlock = b }
             lastWasListItem = isItem
             out += String(a[run.range].characters)
