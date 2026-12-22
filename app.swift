@@ -28,7 +28,19 @@ import UniformTypeIdentifiers
             try? fm.removeItem(at: tts.appendingPathComponent("Supertonic 3"))
             if (try? fm.contentsOfDirectory(atPath: tts.path))?.allSatisfy({ $0 == ".DS_Store" }) == true { try? fm.removeItem(at: tts) }
         }
+        removeLeftovers()
         NSApp.mainMenu = makeMenu()
+    }
+
+    /// Sentences and their sound left in the temporary folder by a crash or a force quit: nothing of a text stays behind.
+    private func removeLeftovers() {
+        let me = getpid(), alone = !NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").contains { $0.processIdentifier != me }
+        let dir = FileManager.default.temporaryDirectory, id = "[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+        for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        where f.lastPathComponent.range(of: "^tts-(cli-)?\(id)(\\.caf)?$", options: .regularExpression) != nil
+            && (alone && !f.lastPathComponent.hasPrefix("tts-cli-") || (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate.map { $0.timeIntervalSinceNow < -3600 } ?? false) {
+            try? FileManager.default.removeItem(at: f)   // another copy's work, and a text tts-cli is handing over, only when an hour old
+        }
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -151,10 +163,14 @@ import UniformTypeIdentifiers
         ])
         // The player by keys from inside the text too, where Space and the arrows type.
         let left = String(Character(UnicodeScalar(NSLeftArrowFunctionKey)!)), right = String(Character(UnicodeScalar(NSRightArrowFunctionKey)!))
+        let up = String(Character(UnicodeScalar(NSUpArrowFunctionKey)!)), down = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
         _ = sub(L("Controls"), [
             item(L("Play"), #selector(MainWindow.menuPlay(_:)), "p", [.command, .option]),
             item(L("Back 15 Seconds"), #selector(MainWindow.menuBack(_:)), left, [.command, .option]),
             item(L("Forward 15 Seconds"), #selector(MainWindow.menuForward(_:)), right, [.command, .option]),
+            .separator(),
+            item(L("Faster"), #selector(MainWindow.menuFaster(_:)), up, [.command, .option]),
+            item(L("Slower"), #selector(MainWindow.menuSlower(_:)), down, [.command, .option]),
         ])
         let win = sub(L("Window"), [
             item(L("Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),

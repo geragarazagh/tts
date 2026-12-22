@@ -2,14 +2,15 @@
 // download while there is no model yet.
 //
 // Keys: Space plays and pauses, ← and → jump 15 seconds, whenever the text has no cursor. With the cursor in the text
-// they type as usual; a click anywhere outside the text, or Esc, takes the cursor out. ⌘↩ (Edit › Play from Here) reads
-// from the sentence with the cursor; the same item in the text's context menu, from the sentence clicked. The Controls
-// menu plays and jumps by ⌥⌘P, ⌥⌘← and ⌥⌘→, wherever the cursor is.
+// they type as usual; a click anywhere outside the text, or Esc, takes the cursor out, and then ↑ ↓ ⇞ ⇟ ↖ ↘ scroll the text.
+// ⌘↩ (Edit › Play from Here) reads from the sentence with the cursor; the same item in the text's context menu, from the
+// sentence clicked. The Controls menu plays and jumps by ⌥⌘P, ⌥⌘← and ⌥⌘→, and sets the speed by ⌥⌘↑ and ⌥⌘↓, wherever
+// the cursor is.
 
 import AppKit
 import UniformTypeIdentifiers
 
-final class RootView: NSView {
+final class RootView: NSView, NSMenuItemValidation {
     weak var owner: MainWindow?
     override var acceptsFirstResponder: Bool { true }
     override func mouseDown(with e: NSEvent) { window?.makeFirstResponder(self) }
@@ -18,14 +19,30 @@ final class RootView: NSView {
         case 49: owner?.togglePlay()
         case 123: owner?.skip(-15)
         case 124: owner?.skip(15)
+        // Scrolled, not sent on as keys: those would move the cursor, which stands at the top of an opened file.
+        case 125: owner?.scrollText { $0.scrollLineDown(nil) }
+        case 126: owner?.scrollText { $0.scrollLineUp(nil) }
+        case 121: owner?.scrollText { $0.scrollPageDown(nil) }
+        case 116: owner?.scrollText { $0.scrollPageUp(nil) }
+        case 115: owner?.scrollText { $0.scrollToBeginningOfDocument(nil) }
+        case 119: owner?.scrollText { $0.scrollToEndOfDocument(nil) }
         default: super.keyDown(with: e)
         }
     }
     // Typing or pasting with the cursor out of the text goes back into the text.
     @objc func paste(_ s: Any?) { owner?.focusText(); owner?.textView.paste(s) }
     override func selectAll(_ s: Any?) { owner?.focusText(); owner?.textView.selectAll(s) }
+    // What was selected before Play was clicked is still seen selected.
+    @objc func copy(_ s: Any?) { owner?.textView.copy(s) }
+    func validateMenuItem(_ i: NSMenuItem) -> Bool { i.action != #selector(copy(_:)) || (owner?.textView.selectedRange().length ?? 0) > 0 }
     override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation { owner?.dragOperation(s) ?? [] }
     override func performDragOperation(_ s: NSDraggingInfo) -> Bool { owner?.drop(s) ?? false }
+}
+
+/// Tells of the person's own scrolling: a mouse wheel starts no «live scroll».
+final class TextScroll: NSScrollView {
+    var onScroll: (() -> Void)?
+    override func scrollWheel(with e: NSEvent) { if e.scrollingDeltaY != 0 { onScroll?() }; super.scrollWheel(with: e) }
 }
 
 final class TextView: NSTextView {
@@ -75,6 +92,11 @@ final class TextView: NSTextView {
     // Bidi control characters (U+202A-U+202E, U+2066-U+2069) are stripped too: invisible to speech synthesis, and
     // hostile runs trigger layout pathologies in TextKit 1.
     override func paste(_ s: Any?) {
+        // A file copied in Finder: its text, not its name. Into an empty window as if opened, else where the cursor is.
+        if let u = (NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first(where: MainWindow.readable) {
+            if string.isEmpty { owner?.open(u) } else if let t = owner?.read(u) { insertText(t, replacementRange: selectedRange()) }
+            return
+        }
         guard let raw = NSPasteboard.general.string(forType: .string) else { pasteAsPlainText(s); return }
         let t = TextImport.stripBidiControls(raw)
         let out = t.utf16.count <= 200_000 && TextImport.looksLikeMarkdown(t) ? TextImport.tidy(TextImport.markdown(t)) : t
@@ -91,13 +113,13 @@ final class TextView: NSTextView {
     }
 
     override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
-        owner?.isFileDrag(s) == true ? .copy : super.draggingEntered(s)
+        owner?.hasFiles(s) == true ? owner?.dragOperation(s) ?? [] : super.draggingEntered(s)
     }
     override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation {
-        owner?.isFileDrag(s) == true ? .copy : super.draggingUpdated(s)
+        owner?.hasFiles(s) == true ? owner?.dragOperation(s) ?? [] : super.draggingUpdated(s)
     }
     override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
-        if owner?.isFileDrag(s) == true { return owner?.drop(s) ?? false }
+        if owner?.hasFiles(s) == true { return owner?.drop(s) ?? false }   // AppKit's own way would type the path
         return super.performDragOperation(s)
     }
 }
@@ -108,7 +130,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     // text, its undo or what is copied), and following it needs the sentence's exact place, which TextKit 1 lays out
     // for the whole text while TextKit 2 only estimates it outside the visible part.
     let textView = TextView(usingTextLayoutManager: false)
-    let scroll = NSScrollView()
+    let scroll = TextScroll()
 
     private let voicePopup = VoiceButton(frame: .zero, pullsDown: false)
     private let voicePopover = NSPopover()
@@ -130,7 +152,9 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private var plan: Plan?
     private var textVersion: UInt64 = 1
     private var storageObserver: Any?
+    private var scrollObserver: Any?
     private var planning = false
+    private var planError: String?
     private var playWhenPlanned = false
     private var chosen: [String: String] = [:]      // language -> voice id, the person's choices
     private var gender = 2                          // 1 male, 2 female: for languages without a choice
@@ -142,7 +166,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private var samples: [String: Speech] = [:]     // voice + speed -> its sample, spoken once a session
     private var listening: String?                  // the voice whose sample plays
     private var playFrom: Int?                      // Play from Here: the place in the text, until the speech starts
-    private var resumePart = 0                      // where Play goes on after the voice or speed changed while paused
+    private var resumePart = 0                      // the sentence Play goes on from
     private var resumeAt: Int?                      // ...and after an edit: where the sentence heard last begins in the text
     private var resumeTaken: UInt64 = 0             // the text version it was taken from the speech at
     private var saving: Saving?
@@ -316,6 +340,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         if #available(macOS 15.0, *) { textView.writingToolsBehavior = .none }
         textView.registerForDraggedTypes([.fileURL])
         scroll.documentView = textView
+        scroll.onScroll = { [weak self] in self?.away = true }
+        scrollObserver = NotificationCenter.default.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: scroll, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.away = true }
+        }
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = true
         scroll.backgroundColor = .textBackgroundColor
@@ -446,6 +474,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         player.onError = { [weak self] e in self?.report(L("The sound could not start"), e) }
         samplePlayer.onError = { [weak self] e in self?.stopListening(); self?.report(L("The sound could not start"), e) }
         samplePlayer.onEnd = { [weak self] in self?.stopListening() }
+        samplePlayer.onOutputLost = { [weak self] in self?.stopListening() }
         samplePlayer.onChange = { [weak self] in self?.refreshVoices() }
     }
 
@@ -558,22 +587,17 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         guard let new = try? Speech(plan: s.plan, voices: voiceMap, speed: speechSpeed) else { return }
         s.cancel()
         attach(new)
-        if wasPlaying {
-            player.load(new, part: at)
-        } else {
-            pending = new           // first: with neither, Now Playing would be given up
-            player.load(nil)
-            resumePart = at
-        }
+        // Paused, it waits at the same sentence: the time, the mark and the buttons stay, nothing is spoken before Play.
+        player.load(new, part: at, speak: wasPlaying)
         refreshControls()
     }
 
-    /// A speech made while paused waits here for Play.
+    /// A speech made for a save waits here for Play.
     private var pending: Speech?
 
     private func attach(_ s: Speech) {
         s.onChange = { [weak self] in self?.refreshPlayer() }
-        s.onError = { [weak self] e in self?.report(L("Speech could not be made"), e) }
+        s.onError = { [weak self] e in if let self, self.saving == nil { self.report(L("Speech could not be made"), e) } }   // a save says it itself
     }
 
     private func openVoiceSettings() {
@@ -645,6 +669,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         if plan?.version == version || planning { return }
         let content = textView.string
         planning = true
+        planError = nil
         var p = Plan(version: version)
         Engine.shared.plan(content, paragraph: { lang, sentences in
             let l = lang ?? "en"
@@ -658,6 +683,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             guard let self else { return }
             self.planning = false
             guard version == self.textVersion else { self.makePlan(); return }
+            if let err, self.saving != nil { self.playWhenPlanned = false; self.planError = err; return }   // the save says it
             if let err { self.playWhenPlanned = false; self.report(L("Speech could not be made"), err); return }
             self.plan = p
             if let at = self.resumeAt { self.resumePart = p.part(at: at) ?? 0 }
@@ -679,9 +705,16 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         }
     }
 
+    /// A file's text; nil, and said, when there is none.
+    func read(_ url: URL) -> String? {
+        do { return TextImport.stripBidiControls(try TextImport.read(url)) } catch {
+            report(L("This file could not be read"), "\(url.path)\n\(error)")
+            return nil
+        }
+    }
+
     func open(_ url: URL) {
-        do {
-            let t = TextImport.stripBidiControls(try TextImport.read(url))
+        if let t = read(url) {
             // As a paste over the whole text, so ⌘Z brings back what stood there.
             let all = NSRange(location: 0, length: textView.textStorage?.length ?? 0)
             textView.breakUndoCoalescing()
@@ -694,25 +727,31 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             }
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             textView.scrollToBeginningOfDocument(nil)
-            fileName = url.deletingPathExtension().lastPathComponent
-            title = url.lastPathComponent
+            name(url.deletingPathExtension().lastPathComponent, url.lastPathComponent)
             makeFirstResponder(root)
             plan = nil
             schedulePlan(after: 0)
             refreshControls()
             textView.needsDisplay = true
-        } catch {
-            report(L("This file could not be read"), "\(url.path)\n\(error)")
         }
     }
 
-    func isFileDrag(_ s: NSDraggingInfo) -> Bool {
+    func hasFiles(_ s: NSDraggingInfo) -> Bool {
         s.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
     }
-    func dragOperation(_ s: NSDraggingInfo) -> NSDragOperation { isFileDrag(s) ? .copy : [] }
+    private func files(_ s: NSDraggingInfo) -> [URL] {
+        s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+    /// Not a picture, a sound, a film, an archive or a folder: those have no text to read.
+    static func readable(_ u: URL) -> Bool {
+        guard !["ts", "mts"].contains(u.pathExtension.lowercased()),   // TypeScript, which macOS takes for a film
+              let t = (try? u.resourceValues(forKeys: [.contentTypeKey]))?.contentType else { return true }
+        if TextImport.types.contains(where: { t.conforms(to: $0) }) { return true }
+        return ![UTType.image, .audiovisualContent, .archive, .folder, .volume, .application, .diskImage].contains { t.conforms(to: $0) }
+    }
+    func dragOperation(_ s: NSDraggingInfo) -> NSDragOperation { files(s).contains(where: Self.readable) ? .copy : [] }
     func drop(_ s: NSDraggingInfo) -> Bool {
-        guard let u = (s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first
-        else { return false }
+        guard let u = files(s).first(where: Self.readable) else { return false }
         open(u)
         return true
     }
@@ -733,7 +772,9 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         // The button says Pause while the text is still being prepared: pressed then, nothing starts.
         if playWhenPlanned { playWhenPlanned = false; refreshPlayer(); return }
         if let s = player.speech, s.plan.version == textVersion, s.voices == voiceMap, s.speed == speechSpeed {
-            player.toggle(); return
+            player.toggle()
+            if player.isPlaying, let r = highlighted { away = false; follow(r, always: false) }   // he may have scrolled away meanwhile
+            return
         }
         guard hasText else { return }
         // the voice of every language of the text is known (the pick after the text step comes a moment later)
@@ -753,7 +794,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             refreshPlayer()
             return
         }
-        guard !plan.parts.isEmpty else { return }
+        guard !plan.parts.isEmpty else { refreshPlayer(); report(L("There is nothing to read"), L("The text has no letters or numbers.")); return }
         let s: Speech
         if let p = pending, p.plan.version == plan.version, p.voices == voiceMap, p.speed == speechSpeed { s = p }
         else {
@@ -775,6 +816,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         guard hasText else { return }
         let at = (sender as? NSMenuItem)?.representedObject as? Int ?? textView.selectedRange().location
         makeFirstResponder(root)
+        away = false
         if let s = player.speech, s.plan.version == textVersion, s.voices == voiceMap, s.speed == speechSpeed {
             stopListening()
             player.seek(part: s.plan.part(at: at) ?? 0, frame: 0)
@@ -814,16 +856,28 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         refreshControls()
     }
 
-    @objc private func playPressed() { togglePlay() }
+    /// The cursor leaves the text with the click, or the Space meant as a pause typed a space, and an edit stops the reading.
+    @objc private func playPressed() { makeFirstResponder(root); togglePlay() }
     @objc func menuPlay(_ s: Any?) { togglePlay() }
     @objc func menuBack(_ s: Any?) { skip(-15) }
     @objc func menuForward(_ s: Any?) { skip(15) }
-    @objc private func back() { skip(-15) }
-    @objc private func forward() { skip(15) }
+    @objc func menuFaster(_ s: Any?) { step(Speed.step) }
+    @objc func menuSlower(_ s: Any?) { step(-Speed.step) }
+    private func step(_ by: Double) {
+        speedSlider.doubleValue = Speed.round(speedSlider.doubleValue + by)
+        speedChanged()
+    }
+    @objc private func back() { makeFirstResponder(root); skip(-15) }
+    @objc private func forward() { makeFirstResponder(root); skip(15) }
+
+    /// Find, with the cursor out of the text (after Play or an opened file), is still the text's.
+    @objc func performFindPanelAction(_ s: Any?) { away = true; textView.performFindPanelAction(s) }
 
     func skip(_ s: Double) {
         guard player.speech != nil else { return }
+        bring = true
         player.skip(seconds: s)
+        bring = false
     }
 
     @objc private func speedChanged() {
@@ -880,9 +934,13 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                 guard let t = s["text"] as? String else { continue }
                 p.parts.append(Part(from: 0, to: 0, lang: v.code, text: t, join: s["join"] as? String ?? (i == sentences.count - 1 ? "par" : "sent")))
             }
-        }, done: { [weak self] _ in
-            guard let self, self.listening == v.id, !p.parts.isEmpty, let s = try? Speech(plan: p, voices: [v.code: v.id], speed: self.speechSpeed)
-            else { return }
+        }, done: { [weak self] err in
+            guard let self, self.listening == v.id else { return }
+            guard err == nil, !p.parts.isEmpty, let s = try? Speech(plan: p, voices: [v.code: v.id], speed: self.speechSpeed) else {
+                self.stopListening()
+                if let err { self.report(L("Speech could not be made"), err) }
+                return
+            }
             s.concurrency = 1
             self.samples[key] = s
             self.play(sample: s)
@@ -892,6 +950,14 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     private func play(sample s: Speech) {
         s.onChange = { [weak self] in self?.refreshVoices() }
+        s.onError = { [weak self, weak s] e in   // not kept: the next press tries again
+            guard let self else { return }
+            self.samples = self.samples.filter { $0.value !== s }
+            s?.cancel()
+            guard self.samplePlayer.speech === s else { return }   // another voice is being listened to by now
+            self.stopListening()
+            self.report(L("Speech could not be made"), e)
+        }
         samplePlayer.load(s)
         samplePlayer.play()
         refreshVoices()
@@ -942,24 +1008,31 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         refreshControls()
         func go() {
             guard let plan, plan.version == textVersion else { saveDone(url, L("The text changed")); return }
+            guard !plan.parts.isEmpty else { saveDone(url, L("The text has no letters or numbers.")); return }   // it was an MP3 of nothing
             let speech: Speech
             if let cur = player.speech ?? pending, cur.plan.version == plan.version, cur.voices == voiceMap, cur.speed == speechSpeed { speech = cur }
             else {
                 guard let n = try? Speech(plan: plan, voices: voiceMap, speed: speechSpeed) else { saveDone(url, "Speech"); return }
                 attach(n); pending?.cancel(); pending = n; speech = n
             }
+            speech.retryFailed()
             s.save(speech, to: url, title: url.deletingPathExtension().lastPathComponent) { [weak self] in self?.saveDone(url, $0) }
         }
         let ready = { self.plan?.version == self.textVersion && (self.plan?.langs.allSatisfy { self.voiceMap[$0] != nil } ?? false) }
         if ready() { go() } else {
             if plan?.version == textVersion { pickVoices() } else { schedulePlan(after: 0) }   // voices lost with their worker: asked again
+            planError = nil
+            var waited = 0
             Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
                 MainActor.assumeIsolated {
                     guard let self, self.saving === s else { t.invalidate(); return }
                     // Cancel pressed before the text step and the voices were ready: the sheet has no `done` to call
                     // yet, so this wait ends the save (it stayed up for ever when the text step failed).
                     if s.cancelled { t.invalidate(); self.saveDone(url, "cancelled"); return }
-                    if ready() { t.invalidate(); go() }
+                    if ready() { t.invalidate(); go(); return }
+                    if let e = self.planError, !self.planning { t.invalidate(); self.saveDone(url, e); return }
+                    if self.plan?.version == self.textVersion { waited += 1 }
+                    if waited > 600 { t.invalidate(); self.saveDone(url, L("The voices did not answer.")) }   // 30 s
                 }
             }
         }
@@ -970,6 +1043,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         saving?.close()
         saving = nil
         cliSave?(err); cliSave = nil
+        if err == nil { lastProblem = nil }
         if let err, err != "cancelled" { report(L("The MP3 could not be saved"), err) }
         refreshControls()
     }
@@ -993,14 +1067,14 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         }
         let has = player.speech != nil
         backButton.isEnabled = has
-        forwardButton.isEnabled = has
+        forwardButton.isEnabled = player.canGoForward
         if has {
             let now = Double(player.now) / Double(Speech.rate), total = Double(player.total) / Double(Speech.rate)
             timeLabel.stringValue = "\(clock(now)) / \(clock(total))"
             nowPlaying.show(NowPlayingState(running: player.isPlaying && !player.isWaiting, playing: player.isPlaying,
                                             elapsed: now, total: total, at: ProcessInfo.processInfo.systemUptime))
         } else {
-            // a voice or speed changed while paused waits for Play with no speech loaded: the controls stay
+            // one made for a save waits for Play: the controls stay
             if pending == nil { nowPlaying.show(nil) }
             timeLabel.stringValue = playWhenPlanned ? "–:–– / –:––" : "0:00 / 0:00"
         }
@@ -1010,6 +1084,9 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     // MARK: highlight
 
     private var highlighted: NSRange?
+    private var bring = false   // his own jump: the text comes along wherever he had scrolled
+    private var away = false    // he scrolled himself; a window made narrower is no such thing, there the text follows on
+    func scrollText(_ f: (NSTextView) -> Void) { away = true; f(textView) }
 
     /// The sentence being read is marked in the text, which scrolls to keep it in view. Shown while playing, while
     /// paused in the middle and, without scrolling, after an edit, where Play goes on; gone when the text has played to
@@ -1029,8 +1106,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             let p = plan.parts[resumePart]
             r = NSRange(location: p.from, length: p.to - p.from)
         }
-        guard r != highlighted else { return }
+        guard r != highlighted else { if bring, let r { follow(r, always: false) }; return }
         guard let lm = textView.layoutManager else { return }
+        // Scrolled away from the voice, he stays where he is; with its sentence in sight again the text follows on.
+        if bring || highlighted.map({ NSMaxRange($0) <= len && sees($0) }) ?? true { away = false }
         if let old = highlighted {
             // after an edit the old range may run past the text
             let all = NSRange(location: 0, length: len)
@@ -1039,8 +1118,16 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         highlighted = r
         if let r {
             lm.addTemporaryAttribute(.backgroundColor, value: Self.highlightColor, forCharacterRange: r)
-            if player.speech != nil { follow(r, always: false) }
+            if player.speech != nil, !away { follow(r, always: false) }
         }
+    }
+
+    private func sees(_ r: NSRange) -> Bool {
+        guard let lm = textView.layoutManager, let tc = textView.textContainer else { return true }
+        let rect = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil), in: tc)
+            .offsetBy(dx: 0, dy: textView.textContainerOrigin.y)
+        let v = scroll.contentView.bounds
+        return rect.maxY > v.minY && rect.minY < v.maxY
     }
 
     /// The system's accent colour, faint, so the text stays black on light and white on dark; opaque, so it reads the
@@ -1089,8 +1176,12 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         case #selector(playFromHere(_:)): return hasText
         case #selector(menuPlay(_:)):
             i.title = player.isPlaying || playWhenPlanned ? L("Pause") : L("Play")
-            return (hasText || player.speech != nil) && saving == nil
-        case #selector(menuBack(_:)), #selector(menuForward(_:)): return player.speech != nil && saving == nil
+            return (hasText || player.speech != nil) && (saving == nil || player.speech != nil)   // what is heard can be paused, and go on, under the sheet
+        case #selector(menuFaster(_:)): return speedSlider.doubleValue < Speed.max - 0.01 && saving == nil
+        case #selector(menuSlower(_:)): return speedSlider.doubleValue > Speed.min + 0.01 && saving == nil
+        case #selector(performFindPanelAction(_:)): return textView.validateMenuItem(i)
+        case #selector(menuBack(_:)): return player.speech != nil && saving == nil
+        case #selector(menuForward(_:)): return player.canGoForward && saving == nil
         case #selector(biggerText(_:)): return textSize < Self.sizes.last!
         case #selector(smallerText(_:)): return textSize > Self.sizes.first!
         case #selector(actualSizeText(_:)): return textSize != NSFont.systemFontSize
@@ -1156,12 +1247,15 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private weak var window: NSWindow?
     private(set) var cancelled = false
     private var finishing = false
+    private var activity: NSObjectProtocol?
     private var speech: Speech?
     private var watch: Timer?
     private var done: ((String?) -> Void)?
 
     init(window: NSWindow) {
         self.window = window
+        // A long save goes on with the window hidden and nobody at the Mac: no App Nap, no idle sleep.
+        activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Saving an MP3")
         sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
         let label = NSTextField(labelWithString: L("Saving MP3…"))
         let cancel = NSButton(title: L("Cancel"), target: nil, action: nil)
@@ -1191,7 +1285,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         done?("cancelled"); done = nil
     }
 
-    func close() { watch?.invalidate(); window?.endSheet(sheet) }
+    func close() {
+        watch?.invalidate(); window?.endSheet(sheet)
+        if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
+    }
 
     private func restore() { speech?.concurrency = 2; speech?.ahead = 600 }
 
@@ -1220,7 +1317,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     private func encode(_ s: Speech, to url: URL, title: String) {
         if let p = s.parts.indices.first(where: { s.isFailed($0) }) {
-            done?("«\(s.parts[p].text.prefix(80))»"); done = nil; return
+            done?("«\(s.parts[p].text.prefix(80))»\n\(s.failure(p))"); done = nil; return
         }
         guard let layout = s.layout() else { done?("incomplete"); done = nil; return }
         let file = s.file
@@ -1301,6 +1398,7 @@ extension MainWindow {
             r.end("ok", "\(text.count) characters")
         case "play":
             guard hasText || player.speech != nil else { return r.end("error", "There is no text to read.") }
+            if let plan, plan.version == textVersion, plan.parts.isEmpty { return r.end("error", "The text has no letters or numbers.") }
             if !playing { togglePlay() }
             r.end("ok", "Playing.")
         case "pause":

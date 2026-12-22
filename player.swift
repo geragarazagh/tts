@@ -3,6 +3,7 @@
 // the slots before it plus that frame, exact for what is spoken and estimated for the rest.
 
 import AVFoundation
+import CoreAudio
 
 @MainActor final class Player {
     private let engine = AVAudioEngine()
@@ -20,6 +21,7 @@ import AVFoundation
     private var timer: Timer?
     var onChange: (() -> Void)?
     var onEnd: (() -> Void)?
+    var onOutputLost: (() -> Void)?
     var onError: ((String) -> Void)?
 
     init() {
@@ -32,12 +34,12 @@ import AVFoundation
 
     var volume: Float { get { engine.mainMixerNode.outputVolume } set { engine.mainMixerNode.outputVolume = newValue } }
 
-    /// A new speech, from part `p` (its start).
-    func load(_ s: Speech?, part p: Int = 0) {
+    /// A new speech, from part `p` (its start). `speak` false: it waits there, and nothing is spoken before Play.
+    func load(_ s: Speech?, part p: Int = 0, speak: Bool = true) {
         stopNode()
         speech = s
         part = max(0, min(p, (s?.parts.count ?? 1) - 1)); frame = 0
-        s?.listen(from: part)
+        if speak || isPlaying { s?.listen(from: part) } else { s?.askUsual() }   // the pauses alone, for the time shown
         if isPlaying { startNode() }
         onChange?()
     }
@@ -66,6 +68,7 @@ import AVFoundation
 
     func play() {
         guard let s = speech, !s.parts.isEmpty else { return }
+        s.listen(from: part)
         isPlaying = true
         startNode()
         timer?.invalidate()
@@ -86,6 +89,9 @@ import AVFoundation
         onChange?()
     }
 
+    /// Forward never goes past what is spoken, and nothing is before a new voice or speed is heard.
+    var canGoForward: Bool { speech.map { $0.available(position.part) > 0 } ?? false }
+
     func toggle() { isPlaying ? pause() : play() }
 
     func seek(part p: Int, frame f: Int) {
@@ -96,7 +102,8 @@ import AVFoundation
         onChange?()
     }
 
-    /// Seconds back or forward as heard. Back lands at the start of a sentence not spoken yet at this speed;
+    /// Seconds back or forward as heard. Over sentences not spoken yet at this speed back goes by their estimate, and
+    /// lands at the start of the one where the seconds are up;
     /// forward never goes past what is spoken.
     func skip(seconds: Double) {
         guard let s = speech else { return }
@@ -104,8 +111,8 @@ import AVFoundation
         var p = here.part, f = here.frame + Int(seconds * Double(Speech.rate))
         while f < 0 && p > 0 {
             p -= 1
-            if !s.isDone(p) { f = 0; break }
             f += s.slot(p)
+            if !s.isDone(p), f >= 0 { f = 0 }
         }
         f = max(0, f)
         while p < s.parts.count {
@@ -130,6 +137,7 @@ import AVFoundation
         if !engine.isRunning {
             engine.prepare()
             do { try engine.start() } catch { isPlaying = false; onError?(error.localizedDescription); return }
+            device = engine.outputNode.auAudioUnit.deviceID
         }
         topUp()
         if scheduled > 0 { node.play() } else { isWaiting = true }
@@ -215,13 +223,30 @@ import AVFoundation
     }
 
     private func outputChanged() {
-        // headphones in or out: the engine stops; carry on from where it was
+        // Another output: the engine stops. Headphones put on: carry on from where it was. Headphones gone: stay paused, as
+        // Apple's players do, or a private text would go on over the loudspeaker.
         let playing = isPlaying, pos = playing ? known ?? position : position
         isPlaying = false
         stopNode()
         part = pos.part; frame = pos.frame
-        if playing { play() }
+        if playing, Self.isThere(device), !Self.isLoudspeaker(Self.output()) || Self.isLoudspeaker(device) { play(); return }
+        timer?.invalidate(); timer = nil
+        isWaiting = false
+        onChange?()
+        if playing { onOutputLost?() }
     }
+
+    /// What it plays through since the engine started.
+    var device = AudioDeviceID(0)
+    private static func ask(_ d: AudioObjectID, _ what: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> UInt32? {
+        var v: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
+        var a = AudioObjectPropertyAddress(mSelector: what, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        return AudioObjectGetPropertyData(d, &a, 0, nil, &size, &v) == noErr ? v : nil
+    }
+    private static func isThere(_ d: AudioDeviceID) -> Bool { ask(d, kAudioDevicePropertyDeviceIsAlive) ?? 0 != 0 }
+    static func output() -> AudioDeviceID { ask(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice) ?? 0 }
+    /// The Mac's own loudspeaker: headphones given to the phone are still «there», yet the sound would go on here.
+    static func isLoudspeaker(_ d: AudioDeviceID) -> Bool { ask(d, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput) == 0x6973_706B }   // 'ispk'
 
     func shutDown() {
         timer?.invalidate(); timer = nil

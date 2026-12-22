@@ -126,6 +126,16 @@ enum Speed {
 
     func isDone(_ p: Int) -> Bool { if case .done = states[p] { return true }; return false }
     func isFailed(_ p: Int) -> Bool { if case .failed = states[p] { return true }; return false }
+    func failure(_ p: Int) -> String { if case .failed(let e) = states[p] { return e }; return "" }
+
+    /// The sentences that could not be spoken are tried again: a save asked for once more is not lost to the first try.
+    func retryFailed() {
+        for p in parts.indices where isFailed(p) {
+            states[p] = .none; tries[p] = 0
+            pendingChars += parts[p].length; doneCount -= 1
+            cachedTotalGap = nil; reported = false
+        }
+    }
     var isComplete: Bool { doneCount == parts.count && usedVoices.isSubset(of: measured) }
 
     /// Frames of speech of a part known so far (all of it once done).
@@ -242,7 +252,7 @@ enum Speed {
     }
 
     /// The voices' usual joins, at once from the quick worker: the player needs a pause after the first sentence.
-    private func askUsual() {
+    func askUsual() {
         for v in usedVoices where joins[v] == nil && !usualAsked.contains(v) {
             if let j = Engine.shared.knownJoins(voice: v, speed: speed) { joins[v] = j; cachedTotalGap = nil; measured.insert(v); continue }
             usualAsked.insert(v)

@@ -45,7 +45,7 @@ If neither exists, tell the user how to install it (`brew install geragarazagh/t
    tts-cli voice "Voice 2"
    tts-cli speed 1.3
    tts-cli play                      # pause, back, forward (15 s)
-   tts-cli save ~/Desktop/out.mp3    # waits until the MP3 is written
+   tts-cli save ~/Desktop/out.mp3    # waits until the MP3 is written; a file already there is not replaced: remove it first
    tts-cli status --json
    tts-cli update                    # checks now and installs a newer TTS
    ```
