@@ -1079,6 +1079,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private let bar = NSProgressIndicator()
     private weak var window: NSWindow?
     private(set) var cancelled = false
+    private var finishing = false
     private var speech: Speech?
     private var watch: Timer?
     private var done: ((String?) -> Void)?
@@ -1107,6 +1108,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     }
 
     @objc private func cancelPressed() {
+        guard !finishing else { return }   // the new file is being put in place
         cancelled = true
         restore()
         watch?.invalidate()
@@ -1167,8 +1169,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                         let f = 0.9 + 0.1 * Double(k + 1) / Double(layout.count)
                         DispatchQueue.main.async { MainActor.assumeIsolated { self.bar.doubleValue = f } }
                     }
-                    // A Cancel pressed in the last moment still leaves the old file.
-                    if DispatchQueue.main.sync(execute: { MainActor.assumeIsolated { check() } }) { return "cancelled" }
+                    // A Cancel pressed until this moment leaves the old file; after it the save is done.
+                    if DispatchQueue.main.sync(execute: { MainActor.assumeIsolated { if check() { return true }; self.finishing = true; return false } }) { return "cancelled" }
                     try w.finish()
                     return nil
                 } catch { return "\(url.path)\n\(error)" }
