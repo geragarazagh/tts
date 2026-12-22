@@ -106,6 +106,8 @@ enum TextImport {
             if let b = block, b != lastBlock, lastBlock != nil {
                 out += (isItem && lastWasListItem) ? "\n" : "\n\n"
             }
+            // The numbers of an ordered list are its text too.
+            if block != lastBlock, let c = intent?.components, c.count > 1, case .listItem(let n) = c[1].kind, c.count > 2, case .orderedList = c[2].kind { out += "\(n). " }
             if let b = block { lastBlock = b }
             lastWasListItem = isItem
             out += String(a[run.range].characters)
