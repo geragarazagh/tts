@@ -49,6 +49,9 @@ final class TextView: NSTextView {
             m.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: ""))
         }
         for item in m.items { item.target = self }
+        if !string.isEmpty, let owner {
+            return owner.textView(self, menu: m, for: event, at: characterIndexForInsertion(at: convert(event.locationInWindow, from: nil)))
+        }
         return m.items.isEmpty ? nil : m
     }
 
@@ -743,8 +746,6 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         }
         pending = nil
         if let at = playFrom { resumePart = plan.part(at: at) ?? 0; playFrom = nil }
-        player.load(s, part: resumePart)
-        resumePart = 0
         let part = resumePart
         resumePart = 0; resumeAt = nil
         player.load(s, part: part)
@@ -788,7 +789,6 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             player.pause()
             player.load(nil)
         }
-        resumePart = 0
         playFrom = nil
         resumePart = 0; resumeAt = nil
         playWhenPlanned = false
