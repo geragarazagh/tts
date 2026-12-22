@@ -16,6 +16,7 @@ enum TextImport {
         if let t = type, t.conforms(to: .pdf) {
             guard let d = PDFDocument(url: url) else { throw EngineError(description: url.path) }
             text = d.string ?? ""
+            if text.allSatisfy(\.isWhitespace), d.pageCount > 0 { throw EngineError(description: L("The pages are pictures: this PDF has no text in it.")) }
         } else if ["md", "markdown", "mdown", "mkd"].contains(url.pathExtension.lowercased())
                     || type?.identifier == "net.daringfireball.markdown" {
             text = markdown(try String(contentsOf: url))
