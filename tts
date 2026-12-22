@@ -1294,6 +1294,7 @@ function sentences(par, max) {
     // no end after a unit's dot with a number next: «65 град. 4 мин.», «3 ч. 20 мин.», «1961 г. 12 апреля»
     var ab = m[1] == '.' && /^\d/.test(s.slice(m.index + m[0].length)) && /\d\s?([Ѐ-ӿ]+)$/.exec(s.slice(Math.max(0, m.index - 12), m.index));
     if (ab && UNIT_DOT[ab[1]]) continue;
+    if (from == 0 && /^\d{1,3}$/.test(s.slice(0, m.index))) continue;   // «1. Buy milk»: the number belongs to its item
     push(from, m.index + m[1].length); from = m.index + m[0].length;
   }
   push(from, s.length);
