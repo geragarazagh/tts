@@ -28,7 +28,18 @@ import UniformTypeIdentifiers
             try? fm.removeItem(at: tts.appendingPathComponent("Supertonic 3"))
             if (try? fm.contentsOfDirectory(atPath: tts.path))?.allSatisfy({ $0 == ".DS_Store" }) == true { try? fm.removeItem(at: tts) }
         }
+        removeLeftovers()
         NSApp.mainMenu = makeMenu()
+    }
+
+    /// Sentences and their sound left in the temporary folder by a crash or a force quit: nothing of a text stays behind.
+    private func removeLeftovers() {
+        let dir = FileManager.default.temporaryDirectory, id = "[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+        for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        where f.lastPathComponent.range(of: "^tts-(cli-)?\(id)(\\.caf)?$", options: .regularExpression) != nil
+            && ((try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()).timeIntervalSinceNow < -3600 {
+            try? FileManager.default.removeItem(at: f)   // an hour old: another copy's work is not touched
+        }
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
