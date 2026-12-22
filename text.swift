@@ -15,6 +15,7 @@ enum TextImport {
         var text: String
         if let t = type, t.conforms(to: .pdf) {
             guard let d = PDFDocument(url: url) else { throw EngineError(description: url.path) }
+            if d.isLocked { throw EngineError(description: L("This PDF opens only with a password.")) }
             text = d.string ?? ""
             if text.allSatisfy(\.isWhitespace), d.pageCount > 0 { throw EngineError(description: L("The pages are pictures: this PDF has no text in it.")) }
         } else if ["md", "markdown", "mdown", "mkd"].contains(url.pathExtension.lowercased())
