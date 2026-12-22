@@ -1200,6 +1200,10 @@ function loadPron() {
 }
 function applyPronPre(par, lang) {
   if (!/[A-Za-z]/.test(par)) return par;   // every entry has a Latin letter
+  // «с помощью AI»: read in its case, as ИИ is; not a part of a name or a compound («AI Mode», «Character AI», «AI-агент»)
+  if (lang == 'ru') par = par.replace(/(^|[^\p{L}\d-])AI(?![\p{L}\d-]|\s+[A-Za-z])/gu, function (m, a, off, src) {
+    return /[A-Za-z]\s*$/.test(src.slice(0, off) + a) ? m : a + 'ИИ';
+  });
   var p = loadPron(), d = p && p[lang];
   if (!d) return par;
   d.pre.forEach(function (r) { par = par.replace(r[0], r[1]); });
@@ -1255,7 +1259,10 @@ function paragraphs(text) {
     var at = x[1] + x[0].indexOf(l), map = [];
     for (var k = 0; k < l.length; k++) map.push(at + k);
     // a hard-wrapped line goes on when the line before did not end a sentence and this one starts small
-    if (cur && !/[.!?…:;»"”)]$/.test(cur.text) && /^[\p{Ll}\d,(«"]/u.test(l)) {
+    // (but the next number of a list begins its own item: «1. Buy milk / 2. Call mom»)
+    var num = /^(\d{1,3})[.)]\s/.exec(l), before = cur && num && /^(\d{1,3})[.)]\s/.exec(cur.text);
+    var item = before && +num[1] == +before[1] + 1;
+    if (cur && !item && !/[.!?…:;»"”)]$/.test(cur.text) && /^[\p{Ll}\d,(«"]/u.test(l)) {
       cur.map.push(cur.map[cur.map.length - 1] + 1);
       cur.text += ' ' + l; cur.map = cur.map.concat(map);
     } else { if (cur) out.push(cur); cur = { text: l, map: map }; }
@@ -1387,7 +1394,7 @@ function renderCaf(voiceId, rate, pitch, text, cafPath) {
       file = $.AVAudioFile.alloc.initForWritingSettingsCommonFormatInterleavedError($.NSURL.fileURLWithPath(cafPath), buf.format.settings, buf.format.commonFormat, buf.format.isInterleaved, e);
       if (file.isNil()) { err = 'cannot write ' + cafPath; file = null; return; }
     }
-    file.writeFromBufferError(buf, null);
+    if (!file.writeFromBufferError(buf, null)) { err = 'cannot write ' + cafPath; return; }
   });
   // a stuck utterance must not hang the run: Siri renders ~120 characters a second
   var limit = Date.now() + 60000 + text.length * 100;
