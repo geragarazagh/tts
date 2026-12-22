@@ -430,6 +430,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
         player.onChange = { [weak self] in self?.refreshPlayer() }
         player.onError = { [weak self] e in self?.report(L("The sound could not start"), e) }
+        samplePlayer.onError = { [weak self] e in self?.stopListening(); self?.report(L("The sound could not start"), e) }
         samplePlayer.onEnd = { [weak self] in self?.stopListening() }
         samplePlayer.onChange = { [weak self] in self?.refreshVoices() }
     }
@@ -696,6 +697,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     func togglePlay() {
         stopListening()
+        // The button says Pause while the text is still being prepared: pressed then, nothing starts.
+        if playWhenPlanned { playWhenPlanned = false; refreshPlayer(); return }
         if let s = player.speech, s.plan.version == textVersion, s.voices == voiceMap, s.speed == speechSpeed {
             player.toggle(); return
         }
@@ -708,7 +711,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                 pickVoices { [weak self] in
                     guard let self, self.playWhenPlanned else { return }
                     self.playWhenPlanned = false
-                    if plan.langs.allSatisfy({ self.voiceMap[$0] != nil }) { self.togglePlay() } else { self.refreshPlayer() }
+                    if plan.langs.allSatisfy({ self.voiceMap[$0] != nil }) { self.togglePlay() } else {
+                        self.refreshPlayer()
+                        self.report(L("Speech could not be made"), L("The voices did not answer."))
+                    }
                 }
             } else if !planning { schedulePlan(after: 0) }
             refreshPlayer()
@@ -881,7 +887,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         }
         let ready = { self.plan?.version == self.textVersion && (self.plan?.langs.allSatisfy { self.voiceMap[$0] != nil } ?? false) }
         if ready() { go() } else {
-            schedulePlan(after: 0)
+            if plan?.version == textVersion { pickVoices() } else { schedulePlan(after: 0) }   // voices lost with their worker: asked again
             Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
                 MainActor.assumeIsolated {
                     guard let self, self.saving === s else { t.invalidate(); return }
@@ -1008,8 +1014,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         case #selector(saveMP3): return hasText && saving == nil
         case #selector(menuPlay(_:)):
             i.title = player.isPlaying || playWhenPlanned ? L("Pause") : L("Play")
-            return hasText || player.speech != nil
-        case #selector(menuBack(_:)), #selector(menuForward(_:)): return player.speech != nil
+            return (hasText || player.speech != nil) && saving == nil
+        case #selector(menuBack(_:)), #selector(menuForward(_:)): return player.speech != nil && saving == nil
         case #selector(biggerText(_:)): return textSize < Self.sizes.last!
         case #selector(smallerText(_:)): return textSize > Self.sizes.first!
         case #selector(actualSizeText(_:)): return textSize != NSFont.systemFontSize
@@ -1201,7 +1207,7 @@ extension MainWindow {
             let url = URL(fileURLWithPath: arg)
             let text: String
             do { text = TextImport.stripBidiControls(try TextImport.read(url)) } catch {
-                return r.end("error", "This file could not be read: \(url.path): \(error.localizedDescription)")
+                return r.end("error", "This file could not be read: \(url.path): \((error as? EngineError)?.description ?? error.localizedDescription)")
             }
             if cmd == "open" {
                 open(url)
