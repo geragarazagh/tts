@@ -34,11 +34,12 @@ import UniformTypeIdentifiers
 
     /// Sentences and their sound left in the temporary folder by a crash or a force quit: nothing of a text stays behind.
     private func removeLeftovers() {
+        let me = getpid(), alone = !NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").contains { $0.processIdentifier != me }
         let dir = FileManager.default.temporaryDirectory, id = "[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
         for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         where f.lastPathComponent.range(of: "^tts-(cli-)?\(id)(\\.caf)?$", options: .regularExpression) != nil
-            && ((try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()).timeIntervalSinceNow < -3600 {
-            try? FileManager.default.removeItem(at: f)   // an hour old: another copy's work is not touched
+            && (alone && !f.lastPathComponent.hasPrefix("tts-cli-") || (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate.map { $0.timeIntervalSinceNow < -3600 } ?? false) {
+            try? FileManager.default.removeItem(at: f)   // another copy's work, and a text tts-cli is handing over, only when an hour old
         }
     }
 

@@ -15,6 +15,7 @@ private var ttsVersion: String { ttsAppBundle.object(forInfoDictionaryKey: "CFBu
 
 /// Standard input handed over as a file: gone however the command ends.
 nonisolated(unsafe) private var handedOver: URL?
+nonisolated(unsafe) private var handedPath: UnsafeMutablePointer<CChar>?, handedDir: UnsafeMutablePointer<CChar>?
 
 private func fail(_ s: String) -> Never {
     if let d = handedOver { try? FileManager.default.removeItem(at: d) }
@@ -169,9 +170,18 @@ private func one(_ command: String, timeout: Double = 10) -> String {
         if tail[0] == "-" {
             let data = FileHandle.standardInput.readDataToEndOfFile()
             guard let text = String(data: data, encoding: .utf8) else { fail("Standard input is not UTF-8 text.") }
+            guard text.contains(where: { !$0.isWhitespace }) else { fail("There is no text on standard input.") }
             // Handed over as a private file in this user's temp folder, removed once the window has read it.
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tts-cli-\(UUID().uuidString)")
             handedOver = dir
+            handedPath = strdup(dir.appendingPathComponent("text.txt").path); handedDir = strdup(dir.path)
+            for sig in [SIGINT, SIGTERM, SIGHUP] {
+                signal(sig) { s in   // only what a signal handler may call
+                    if let p = handedPath { unlink(p) }
+                    if let d = handedDir { rmdir(d) }
+                    _exit(128 + s)
+                }
+            }
             do {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 try Data(text.utf8).write(to: dir.appendingPathComponent("text.txt"))

@@ -21,6 +21,7 @@ import CoreAudio
     private var timer: Timer?
     var onChange: (() -> Void)?
     var onEnd: (() -> Void)?
+    var onOutputLost: (() -> Void)?
     var onError: ((String) -> Void)?
 
     init() {
@@ -38,7 +39,7 @@ import CoreAudio
         stopNode()
         speech = s
         part = max(0, min(p, (s?.parts.count ?? 1) - 1)); frame = 0
-        if speak || isPlaying { s?.listen(from: part) }
+        if speak || isPlaying { s?.listen(from: part) } else { s?.askUsual() }   // the pauses alone, for the time shown
         if isPlaying { startNode() }
         onChange?()
     }
@@ -87,6 +88,9 @@ import CoreAudio
         engine.pause()
         onChange?()
     }
+
+    /// Forward never goes past what is spoken, and nothing is before a new voice or speed is heard.
+    var canGoForward: Bool { speech.map { $0.available(position.part) > 0 } ?? false }
 
     func toggle() { isPlaying ? pause() : play() }
 
@@ -225,20 +229,24 @@ import CoreAudio
         isPlaying = false
         stopNode()
         part = pos.part; frame = pos.frame
-        if playing, Self.isThere(device) { play(); return }
+        if playing, Self.isThere(device), !Self.isLoudspeaker(Self.output()) || Self.isLoudspeaker(device) { play(); return }
         timer?.invalidate(); timer = nil
         isWaiting = false
         onChange?()
+        if playing { onOutputLost?() }
     }
 
     /// What it plays through since the engine started.
     var device = AudioDeviceID(0)
-    private static func isThere(_ d: AudioDeviceID) -> Bool {
-        var alive: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
-        var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsAlive, mScope: kAudioObjectPropertyScopeGlobal,
-                                           mElement: kAudioObjectPropertyElementMain)
-        return AudioObjectGetPropertyData(d, &a, 0, nil, &size, &alive) == noErr && alive != 0
+    private static func ask(_ d: AudioObjectID, _ what: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> UInt32? {
+        var v: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
+        var a = AudioObjectPropertyAddress(mSelector: what, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        return AudioObjectGetPropertyData(d, &a, 0, nil, &size, &v) == noErr ? v : nil
     }
+    private static func isThere(_ d: AudioDeviceID) -> Bool { ask(d, kAudioDevicePropertyDeviceIsAlive) ?? 0 != 0 }
+    static func output() -> AudioDeviceID { ask(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice) ?? 0 }
+    /// The Mac's own loudspeaker: headphones given to the phone are still «there», yet the sound would go on here.
+    static func isLoudspeaker(_ d: AudioDeviceID) -> Bool { ask(d, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput) == 0x6973_706B }   // 'ispk'
 
     func shutDown() {
         timer?.invalidate(); timer = nil

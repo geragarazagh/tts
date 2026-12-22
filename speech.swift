@@ -233,7 +233,7 @@ enum Speed {
     }
 
     /// The voices' usual joins, at once from the quick worker: the player needs a pause after the first sentence.
-    private func askUsual() {
+    func askUsual() {
         for v in usedVoices where joins[v] == nil && !usualAsked.contains(v) {
             if let j = Engine.shared.knownJoins(voice: v, speed: speed) { joins[v] = j; cachedTotalGap = nil; measured.insert(v); continue }
             usualAsked.insert(v)
