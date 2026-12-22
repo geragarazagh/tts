@@ -572,6 +572,12 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     // MARK: text
 
+    /// Another text in place of the whole one is no longer the file: its name would go to the MP3.
+    func textView(_ v: NSTextView, shouldChangeTextIn r: NSRange, replacementString s: String?) -> Bool {
+        if s != nil, r.location == 0, r.length > 0, r.length == v.textStorage?.length { fileName = nil; title = "TTS" }
+        return true
+    }
+
     func textDidChange(_ n: Notification) {
         textVersion &+= 1
         stopAll()
