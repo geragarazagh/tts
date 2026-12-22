@@ -31,7 +31,15 @@ function rm(p) { if (exists(p)) FM.removeItemAtPathError(p, null); }
 function readText(p) {
   var s = $.NSString.stringWithContentsOfFileEncodingError(p, $.NSUTF8StringEncoding, null);
   if (s.isNil()) s = $.NSString.stringWithContentsOfFileUsedEncodingError(p, null, null);
-  if (s.isNil()) s = $.NSString.stringWithContentsOfFileEncodingError(p, 11, null);   // Windows-1251
+  if (s.isNil()) {
+    // Windows-1251 or 1252: a Cyrillic word is all letters over 0x7F, in a Western one they stand among plain letters
+    s = $.NSString.stringWithContentsOfFileEncodingError(p, 12, null);
+    var whole = 0, mixed = 0;
+    if (!s.isNil()) (s.js.slice(0, 200000).match(/[A-Za-z\u00A8\u00AA\u00AF\u00B2\u00B3\u00B8\u00BA\u00BF-\u00FF]{2,}/g) || []).forEach(function (w) {
+      if (/^[^A-Za-z]+$/.test(w)) whole++; else if (/[^A-Za-z]/.test(w)) mixed++;
+    });
+    if (mixed <= whole) s = $.NSString.stringWithContentsOfFileEncodingError(p, 11, null);
+  }
   return s.isNil() ? null : s.js;
 }
 function writeText(p, s) { $(s).writeToFileAtomicallyEncodingError(p, true, $.NSUTF8StringEncoding, null); }
