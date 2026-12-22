@@ -107,7 +107,6 @@ import CoreAudio
         var p = here.part, f = here.frame + Int(seconds * Double(Speech.rate))
         while f < 0 && p > 0 {
             p -= 1
-            if !s.isDone(p) { f = 0; break }
             f += s.slot(p)
             if !s.isDone(p), f >= 0 { f = 0 }
         }

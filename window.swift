@@ -17,6 +17,7 @@ final class RootView: NSView {
         case 49: owner?.togglePlay()
         case 123: owner?.skip(-15)
         case 124: owner?.skip(15)
+        case 125, 126, 115, 116, 119, 121: owner?.textView.keyDown(with: e)   // ↓ ↑ ↖ ⇞ ↘ ⇟ scroll the text, its cursor out of sight
         default: super.keyDown(with: e)
         }
     }
@@ -664,8 +665,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             }
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             textView.scrollToBeginningOfDocument(nil)
-            fileName = url.deletingPathExtension().lastPathComponent
-            title = url.lastPathComponent
+            name(url.deletingPathExtension().lastPathComponent, url.lastPathComponent)
             makeFirstResponder(root)
             plan = nil
             schedulePlan(after: 0)
@@ -763,7 +763,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         refreshControls()
     }
 
-    @objc private func playPressed() { togglePlay() }
+    /// The cursor leaves the text with the click, or the Space meant as a pause typed a space, and an edit stops the reading.
+    @objc private func playPressed() { makeFirstResponder(root); togglePlay() }
     @objc func menuPlay(_ s: Any?) { togglePlay() }
     @objc func menuBack(_ s: Any?) { skip(-15) }
     @objc func menuForward(_ s: Any?) { skip(15) }
@@ -841,8 +842,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                 p.parts.append(Part(from: 0, to: 0, lang: v.code, text: t, join: s["join"] as? String ?? (i == sentences.count - 1 ? "par" : "sent")))
             }
         }, done: { [weak self] _ in
-            guard let self, self.listening == v.id, !p.parts.isEmpty, let s = try? Speech(plan: p, voices: [v.code: v.id], speed: self.speechSpeed)
-            else { return }
+            guard let self, self.listening == v.id else { return }
+            guard !p.parts.isEmpty, let s = try? Speech(plan: p, voices: [v.code: v.id], speed: self.speechSpeed) else { return self.stopListening() }
             s.concurrency = 1
             self.samples[key] = s
             self.play(sample: s)
@@ -852,6 +853,12 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     private func play(sample s: Speech) {
         s.onChange = { [weak self] in self?.refreshVoices() }
+        s.onError = { [weak self, weak s] e in   // not kept: the next press tries again
+            guard let self else { return }
+            self.samples = self.samples.filter { $0.value !== s }
+            self.stopListening()
+            self.report(L("Speech could not be made"), e)
+        }
         samplePlayer.load(s)
         samplePlayer.play()
         refreshVoices()
