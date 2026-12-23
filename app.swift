@@ -45,6 +45,7 @@ import UniformTypeIdentifiers
 
     func applicationDidFinishLaunching(_ n: Notification) {
         window = MainWindow()
+        window.bringBack()   // before a file it is opened with: ⌘Z then gives the kept text back
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         _ = Updates.shared
@@ -79,8 +80,12 @@ import UniformTypeIdentifiers
 
     func applicationWillTerminate(_ n: Notification) {
         Control.shared.stop()
+        window?.keepText()
         window?.shutDown()
     }
+
+    // Kept on the way out of the app too: a crash or a power cut then takes only what was typed since.
+    func applicationDidResignActive(_ n: Notification) { window?.keepText() }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 

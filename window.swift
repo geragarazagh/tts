@@ -483,6 +483,36 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             .withSymbolConfiguration(.init(pointSize: size, weight: .regular))
     }
 
+    // MARK: the text, kept
+
+    /// The one text, there again at the next start (the author's yes, 2026-12-23): a plain file only the person can read,
+    /// written when it has changed, gone when the text is cleared.
+    private static let kept = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent(ProcessInfo.processInfo.environment["TTS_KEEP"] ?? "TTS", isDirectory: true).appendingPathComponent("Text.txt")
+    private var keptVersion: UInt64 = 1
+
+    func keepText() {
+        guard textVersion != keptVersion else { return }
+        keptVersion = textVersion
+        let fm = FileManager.default, text = textView.string
+        guard hasText else { try? fm.removeItem(at: Self.kept); return }
+        do {
+            try fm.createDirectory(at: Self.kept.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: Self.kept, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.kept.path)
+        } catch { keptVersion = 0 }   // a full disk: tried again the next time
+    }
+
+    func bringBack() {
+        guard let data = try? Data(contentsOf: Self.kept), let text = String(data: data, encoding: .utf8), !text.isEmpty else { return }
+        textView.string = text
+        textView.didChangeText()
+        textView.undoManager?.removeAllActions()   // nothing before it to go back to
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        textView.scrollToBeginningOfDocument(nil)
+        keptVersion = textVersion
+    }
+
     // MARK: settings
 
     private func restoreSettings() {
