@@ -32,7 +32,8 @@ import UniformTypeIdentifiers
         NSApp.mainMenu = makeMenu()
     }
 
-    /// Sentences and their sound left in the temporary folder by a crash or a force quit: nothing of a text stays behind.
+    /// Sentences and their sound left in the temporary folder by a crash or a force quit: nothing of a text stays there. (The
+    /// one text kept for the next start is elsewhere: MainWindow.keepText.)
     private func removeLeftovers() {
         let me = getpid(), alone = !NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").contains { $0.processIdentifier != me }
         let dir = FileManager.default.temporaryDirectory, id = "[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
@@ -80,11 +81,10 @@ import UniformTypeIdentifiers
 
     func applicationWillTerminate(_ n: Notification) {
         Control.shared.stop()
-        window?.keepText()
+        window?.keepText(leaving: true)
         window?.shutDown()
     }
 
-    // Kept on the way out of the app too: a crash or a power cut then takes only what was typed since.
     func applicationDidResignActive(_ n: Notification) { window?.keepText() }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }

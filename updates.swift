@@ -14,7 +14,7 @@
 // - These apps have no Dock icon. Sparkle shows a found update in front only soon after launch or after
 //   the Mac sat idle; otherwise it waits behind other windows, so it is not lost there: opening the app
 //   (its window, or the menu for a menu bar app) brings it to the front.
-// - These apps keep nothing outside their own settings. Sparkle downloads through URLSessionConfiguration.default,
+// - These apps keep nothing of the network on disk. Sparkle downloads through URLSessionConfiguration.default,
 //   which keeps a disk cache in ~/Library/Caches/<bundle id> and cookies in ~/Library/HTTPStorages/<bundle id>
 //   (measured on macOS 14, 2026-11-08), and it has no setting for that. So before it starts, the default
 //   configuration is swapped for the ephemeral one, memory only, the same STT's own downloads use. Nothing else

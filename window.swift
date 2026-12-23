@@ -92,9 +92,10 @@ final class TextView: NSTextView {
     // Bidi control characters (U+202A-U+202E, U+2066-U+2069) are stripped too: invisible to speech synthesis, and
     // hostile runs trigger layout pathologies in TextKit 1.
     override func paste(_ s: Any?) {
+        if owner?.fresh == true { selectAll(nil) }   // over the kept text, not before it; ⌘Z gives it back
         // A file copied in Finder: its text, not its name. Into an empty window as if opened, else where the cursor is.
         if let u = (NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first(where: MainWindow.readable) {
-            if string.isEmpty { owner?.open(u) } else if let t = owner?.read(u) { insertText(t, replacementRange: selectedRange()) }
+            if selectedRange().length == (string as NSString).length { owner?.open(u) } else if let t = owner?.read(u) { insertText(t, replacementRange: selectedRange()) }
             return
         }
         guard let raw = NSPasteboard.general.string(forType: .string) else { pasteAsPlainText(s); return }
@@ -486,21 +487,34 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     // MARK: the text, kept
 
     /// The one text, there again at the next start (the author's yes, 2026-12-23): a plain file only the person can read,
-    /// written when it has changed, gone when the text is cleared.
-    private static let kept = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent(ProcessInfo.processInfo.environment["TTS_KEEP"] ?? "TTS", isDirectory: true).appendingPathComponent("Text.txt")
+    /// written a second after the last change and on the way out, gone when the text is cleared.
+    private static let kept = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("TTS/Text.txt")
     private var keptVersion: UInt64 = 1
+    private var keepTimer: Timer?
+    private var keepFailed = false   // said once, not after every pause in the typing
+    /// The text of the last time, not touched yet: what is pasted now takes its place, as in the empty window of a first start.
+    fileprivate(set) var fresh = false
 
-    func keepText() {
+    func keepText(leaving: Bool = false) {
+        keepTimer?.invalidate(); keepTimer = nil
         guard textVersion != keptVersion else { return }
-        keptVersion = textVersion
-        let fm = FileManager.default, text = textView.string
-        guard hasText else { try? fm.removeItem(at: Self.kept); return }
+        let fm = FileManager.default
         do {
-            try fm.createDirectory(at: Self.kept.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(text.utf8).write(to: Self.kept, options: .atomic)
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.kept.path)
-        } catch { keptVersion = 0 }   // a full disk: tried again the next time
+            if hasText {
+                try fm.createDirectory(at: Self.kept.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(textView.string.utf8).write(to: Self.kept, options: .atomic)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.kept.path)
+            } else if fm.fileExists(atPath: Self.kept.path) { try fm.removeItem(at: Self.kept) }
+            keptVersion = textVersion
+            keepFailed = false
+        } catch {
+            if !keepFailed, !leaving { keepFailed = true; report(L("The text could not be kept for the next start"), "\(error)") }
+        }
+    }
+
+    private func keepSoon() {
+        keepTimer?.invalidate()
+        keepTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.keepText() } }
     }
 
     func bringBack() {
@@ -510,8 +524,13 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         textView.undoManager?.removeAllActions()   // nothing before it to go back to
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         textView.scrollToBeginningOfDocument(nil)
+        makeFirstResponder(root)   // Space plays it, as an opened file
+        keepTimer?.invalidate(); keepTimer = nil
         keptVersion = textVersion
+        fresh = true
     }
+
+    func textViewDidChangeSelection(_ n: Notification) { fresh = false }
 
     // MARK: settings
 
@@ -660,6 +679,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     func textDidChange(_ n: Notification) {
         textVersion &+= 1
+        fresh = false
+        keepSoon()
         let at = resumeAt
         stopAll()
         resumeAt = at
