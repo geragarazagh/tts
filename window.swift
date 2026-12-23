@@ -519,7 +519,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     func bringBack() {
         guard let data = try? Data(contentsOf: Self.kept), let text = String(data: data, encoding: .utf8), !text.isEmpty else { return }
-        textView.string = text
+        textView.string = TextImport.stripBidiControls(text)
         textView.didChangeText()
         textView.undoManager?.removeAllActions()   // nothing before it to go back to
         textView.setSelectedRange(NSRange(location: 0, length: 0))
@@ -1440,7 +1440,7 @@ extension MainWindow {
             } else {
                 // Standard input: the whole text replaced, as Select All and Paste would, with no file name.
                 textView.selectAll(nil)
-                textView.insertText(text, replacementRange: textView.selectedRange())
+                textView.insertText(TextImport.stripBidiControls(text), replacementRange: textView.selectedRange())
                 textView.setSelectedRange(NSRange(location: 0, length: 0))
                 textView.scrollToBeginningOfDocument(nil)
                 fileName = nil

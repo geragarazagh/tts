@@ -65,14 +65,19 @@ enum TextImport {
     }
 
     /// Drops Unicode bidi embedding, override and isolate controls (U+202A-U+202E, U+2066-U+2069): invisible to speech
-    /// synthesis, and deeply nested or repeated runs trigger CoreFoundation/TextKit layout pathologies.
+    /// synthesis, and deeply nested or repeated runs trigger CoreFoundation/TextKit layout pathologies. In a text with a
+    /// right-to-left script a tab becomes a space: Arabic, tabs and joined emoji in one line can send CoreText's line
+    /// filling round for ever (TRunReorder, measured on macOS 27.2, 2026-12-23: 26 of 40 random texts, none without tabs),
+    /// and the text is kept for the next start, so it would hang there too.
     static func stripBidiControls(_ s: String) -> String {
-        let hasBidi = s.utf16.contains { (0x202A...0x202E).contains($0) || (0x2066...0x2069).contains($0) }
-        guard hasBidi else { return s }
-        return String(String.UnicodeScalarView(s.unicodeScalars.filter {
-            let v = $0.value
-            return !(0x202A...0x202E).contains(v) && !(0x2066...0x2069).contains(v)
-        }))
+        func control(_ v: UInt32) -> Bool { (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v) }
+        var controls = false, rtl = false, tab = false
+        for u in s.utf16 {
+            if u == 9 { tab = true } else if control(UInt32(u)) { controls = true }
+            else if u >= 0x590, u <= 0x8FF || (0xFB1D...0xFDFF).contains(u) || (0xFE70...0xFEFC).contains(u) { rtl = true }
+        }
+        guard controls || rtl && tab else { return s }
+        return String(String.UnicodeScalarView(s.unicodeScalars.lazy.filter { !control($0.value) }.map { rtl && $0 == "\t" ? " " : $0 }))
     }
 
     /// Two or more marks that plain prose doesn't have. Looks only at the head of a huge paste.
