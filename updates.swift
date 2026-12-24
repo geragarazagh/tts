@@ -9,8 +9,9 @@
 //   that one check answers Sparkle's questions by itself (install) and sends each step back to the command over the
 //   control socket instead of showing a window. Every other check goes to Sparkle's standard window as before: the user
 //   driver below passes each call on to SPUStandardUserDriver unless the running check was asked by the command.
-// - The feed and the disk image are signed with an EdDSA key (SUPublicEDKey), and Sparkle checks that
-//   the new app carries the same Developer ID signature, so a changed file on the way is refused.
+// - The feed and the disk image are signed with an EdDSA key (SUPublicEDKey) and refused when a signature does not
+//   fit. The Developer ID is compared only when a new version carries another key (SUUpdateValidator, 2.10.1), so a stolen
+//   key is enough for a false update: it is guarded as such.
 // - These apps have no Dock icon. Sparkle shows a found update in front only soon after launch or after
 //   the Mac sat idle; otherwise it waits behind other windows, so it is not lost there: opening the app
 //   (its window, or the menu for a menu bar app) brings it to the front.
@@ -28,6 +29,21 @@ extension URLSessionConfiguration {
     @objc fileprivate class func memoryOnly() -> URLSessionConfiguration { .ephemeral }
 }
 
+/// Sparkle opens «You're up to date» and its errors from a block of the main queue, which then stands until the alert is closed:
+/// nothing sent there runs, and macOS tells the app of no change of the keyboard layout (27.2, 2026-12-24). Opened from the run
+/// loop the same alert holds nothing.
+private final class Driver: SPUStandardUserDriver {
+    private func later(_ act: @escaping @MainActor () -> Void) {
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { act() } }
+    }
+    override func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        later { super.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement) }
+    }
+    override func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        later { super.showUpdaterError(error, acknowledgement: acknowledgement) }
+    }
+}
+
 @MainActor final class Updates: NSObject, SPUStandardUserDriverDelegate, SPUUserDriver {
     static let shared = Updates()
     private var updater: SPUUpdater!
@@ -42,7 +58,7 @@ extension URLSessionConfiguration {
            let b = class_getClassMethod(c, #selector(URLSessionConfiguration.memoryOnly)) { method_exchangeImplementations(a, b) }
         Self.removeEmptyLeftovers()
         super.init()
-        standard = SPUStandardUserDriver(hostBundle: .main, delegate: self)
+        standard = Driver(hostBundle: .main, delegate: self)
         updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: nil)
         do { try updater.start() } catch { FileHandle.standardError.write(Data("Updates off: \(error)\n".utf8)) }
     }
