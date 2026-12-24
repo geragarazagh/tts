@@ -189,6 +189,12 @@ function cyrDefault() {
   }
   return (cyrDefaultLang = 'ru');
 }
+// A text of digits alone («12:45»): the Mac's own language, Russian or Ukrainian if either is anywhere in its list, since
+// only these two have their numbers written out here.
+function lettersNone() {
+  var pref = (ObjC.deepUnwrap($.NSLocale.preferredLanguages) || []).map(vcode);
+  return pref.filter(function (c) { return UNITS[c]; })[0] || pref[0] || 'en';
+}
 function detect(par) {
   var letters = (par.match(/\p{L}/gu) || []).length;
   if (!letters) return null;
@@ -861,6 +867,16 @@ function normalizeSlav(par, lang) {
       if (t[i + 1] == '-' && isWord(i + 2)) { emit(lang == 'ru' ? 'и-и ' : 'ші '); i += 2; continue; }
       emit(AI[abbrCase(i)]); i++; continue;
     }
+    // LLM, RAM, USA read as Russian words: in the case of their place, as ИИ is; not in a name («OS X») or a compound
+    if (lang == 'ru' && isWord(i) && ACR[tok] && t[i + 1] != '-' && t[i - 1] != '-' && !LATIN.test(t[skipSp(i + 1)] || '') && !(isSp(i - 1) && LATIN.test(t[i - 2] || ''))) {
+      var ac = abbrCase(i), bk = wordsBack(i, 1)[0];
+      if (ac == NOM && isSp(i - 1) && (isNum(i - 2) || U[t[i - 2]])) ac = GEN;     // «16 ГБ RAM»
+      // a direct object: «использует LLM»; a verb in -ся has none
+      else if (ac == NOM && bk && AIRULES.ru.verb.test(bk) && !/(ся|сь)$/.test(bk)) ac = ACC;
+      // «в OS», «на GUI»: where, unless something goes or is put there
+      if (ac == ACC && /^(в|во|на)$/.test(bk || '') && !/(ехал|ехат|едет|еду|лете|лети|шёл|шла|шли|войти|попа|загру|помест|полож|вложи|встро|добав|перев|отправ|запис|постав|экспорт|прода|инвест|вступ|верн|переш|переход|подключ)/.test(wordsBack(i, 4).slice(1).join(' '))) ac = PREP;
+      emit(ACR[tok][ac]); i++; continue;
+    }
     // KYC-верификация: a Latin abbreviation glued to a Cyrillic word by a hyphen is read apart
     if (isWord(i) && /^[A-Z]{2,}$/.test(tok) && t[i + 1] == '-' && isWord(i + 2) && /^[Ѐ-ӿ]/.test(t[i + 2])) {
       emit(tok + ' '); i += 2; continue;
@@ -970,7 +986,7 @@ function normalizeSlav(par, lang) {
     }
     // decimal 41,85 or a dotted number 5.5 / 1.3.1
     var frac = null, dotted = null;
-    if ((t[j2] == ',' || t[j2] == '.') && isNum(j2 + 1) && str.length == tok.length) {
+    if ((t[j2] == ',' || t[j2] == '.') && isNum(j2 + 1) && (str.length == tok.length || (t[j2] == ',' && isSp(i + 1)))) {   // «7 405,97» too
       if (t[j2] == '.' && t[j2 + 2] == '.' && isNum(j2 + 3)) {     // 1.3.1
         dotted = [str]; var q2 = j2;
         while (t[q2] == '.' && isNum(q2 + 1)) { dotted.push(t[q2 + 1]); q2 += 2; }
@@ -997,7 +1013,16 @@ function normalizeSlav(par, lang) {
       var ka = /^[-–—]$/.test(t[k4] || '') ? k4 : (isSp(k4) && /^[–-]$/.test(t[k4 + 1] || '') && isSp(k4 + 2) ? k4 + 1 : -1);
       if (ka >= 0) {
         var kb = skipSp(ka + 1);
-        if (isNum(kb) && !(t[kb + 1] == '.' && isNum(kb + 2) && t[kb + 3] == '.')) { range = [n, parseInt(t[kb], 10)]; j2 = kb + 1; }
+        if (isNum(kb) && !(t[kb + 1] == '.' && isNum(kb + 2) && t[kb + 3] == '.')) {
+          var hi = t[kb], ke = kb + 1;     // «10 000–15 000»: its groups of three too, as at the first number
+          if (hi.length <= 3 && hi[0] != '0') {
+            var hg = [], hq = ke;
+            while (t[hq] !== undefined && /^[     ]$/.test(t[hq]) && isNum(hq + 1) && t[hq + 1].length == 3) { hg.push(t[hq + 1]); hq += 2; }
+            if (hg.length && !/^[-–]$/.test(t[hq] || '')) { hi += hg.join(''); ke = hq; }
+          }
+          range = [n, parseInt(hi, 10)]; j2 = ke;
+          if (t[j2] == ',' && isNum(j2 + 1) && T.frac[t[j2 + 1].length]) { frac = t[j2 + 1]; j2 += 2; }   // «2–2,5»
+        }
       }
     }
 
@@ -1084,7 +1109,7 @@ function normalizeSlav(par, lang) {
       if (cb && pcRaw == null && !forceGen) c1 = cb[1];     // «гривень витратив 1» -> одну
     }
     if (frac !== null) {
-      words = decimal(lang, n, frac, c1);
+      words = (range ? cardinal(lang, range[0], c1, gnd) + ' — ' : '') + decimal(lang, range ? range[1] : n, frac, c1);
     } else if (str.length > 1 && str[0] == '0') {
       words = digits(lang, str);
     } else if (str.length > 12) {
@@ -1123,15 +1148,47 @@ function normalizeSlav(par, lang) {
   return r;
 }
 
-// abbreviations that are not about numbers
+// Latin abbreviations read as Russian words, by case: nominative, genitive, dative, accusative, instrumental, prepositional
+var ACR = (function () {
+  var o = {}, of = function (names, forms) { names.split(' ').forEach(function (n) { o[n] = forms; }); };
+  var adj = function (a, n) { return a.map(function (x, k) { return x + ' ' + n[k]; }); };
+  var fem = ['ая', 'ой', 'ой', 'ую', 'ой', 'ой'], a1 = ['а', 'ы', 'е', 'у', 'ой', 'е'], neut = ['ие', 'ия', 'ию', 'ие', 'ием', 'ии'];
+  of('LLM', adj(ends('языков', fem), m6('модел', ['ь', 'и', 'и', 'ь', 'ью', 'и'])));
+  of('LLMs', adj(ends('языков', ['ые', 'ых', 'ым', 'ые', 'ыми', 'ых']), m6('модел', ['и', 'ей', 'ям', 'и', 'ями', 'ях'])));
+  of('RAM', ends('оперативк', ['а', 'и', 'е', 'у', 'ой', 'е']));
+  of('VRAM', ends('видеопамят', ['ь', 'и', 'и', 'ь', 'ью', 'и']));
+  of('NPU', ends('нейропроцессор', ['', 'а', 'у', '', 'ом', 'е']));
+  of('HDD', adj(ends('жёстк', ['ий', 'ого', 'ому', 'ий', 'им', 'ом']), ends('диск', ['', 'а', 'у', '', 'ом', 'е'])));
+  of('LAN', adj(ends('локальн', fem), ends('сет', ['ь', 'и', 'и', 'ь', 'ью', 'и'])));
+  of('WAN', adj(['внешняя', 'внешней', 'внешней', 'внешнюю', 'внешней', 'внешней'], ends('сет', ['ь', 'и', 'и', 'ь', 'ью', 'и'])));
+  of('OS', adj(ends('операционн', fem), ends('систем', a1)));
+  of('IDE', ends('сред', a1).map(function (x) { return x + ' разработки'; }));
+  of('GUI', adj(ends('графическ', ['ий', 'ого', 'ому', 'ий', 'им', 'ом']), ends('интерфейс', ['', 'а', 'у', '', 'ом', 'е'])));
+  of('TUI', adj(ends('текстов', ['ый', 'ого', 'ому', 'ый', 'ым', 'ом']), ends('интерфейс', ['', 'а', 'у', '', 'ом', 'е'])));
+  of('UI', ends('интерфейс', ['', 'а', 'у', '', 'ом', 'е']));
+  of('QA', ends('тестирован', neut));
+  of('URL', ['ссылка', 'ссылки', 'ссылке', 'ссылку', 'ссылкой', 'ссылке']);
+  of('CEO', ends('гендиректор', ['', 'а', 'у', 'а', 'ом', 'е']));
+  of('CTO', ends('техдиректор', ['', 'а', 'у', 'а', 'ом', 'е']));
+  of('CFO', ends('финдиректор', ['', 'а', 'у', 'а', 'ом', 'е']));
+  of('EU', ends('Евросоюз', ['', 'а', 'у', '', 'ом', 'е']));
+  of('USA', ['Соединённые Штаты Америки', 'Соединённых Штатов Америки', 'Соединённым Штатам Америки', 'Соединённые Штаты Америки', 'Соединёнными Штатами Америки', 'Соединённых Штатах Америки']);
+  of('UK', ends('Великобритани', ['я', 'и', 'и', 'ю', 'ей', 'и']));
+  of('TTS', ends('синтез', ['', 'а', 'у', '', 'ом', 'е']).map(function (x) { return x + ' речи'; }));
+  of('STT ASR', ends('распознаван', neut).map(function (x) { return x + ' речи'; }));
+  of('OCR', ends('распознаван', neut).map(function (x) { return x + ' текста'; }));
+  return o;
+})();
+
+// abbreviations that are not about numbers; [the pattern, the words, the word's cases when it takes one (abbrForm)]
 var ABBR = {
   ru: [[/(^|[^\p{L}])т\.\s?е\./gu, '$1то есть'], [/(^|[^\p{L}])и\s?т\.\s?д\./gu, '$1и так далее'], [/(^|[^\p{L}])и\s?т\.\s?п\./gu, '$1и тому подобное'],
     [/(^|[^\p{L}])т\.\s?к\./gu, '$1так как'], [/(^|[^\p{L}])т\.\s?н\./gu, '$1так называемый'], [/(^|[^\p{L}])в\s?т\.\s?ч\./gu, '$1в том числе'],
-    [/(^|[^\p{L}])и\s?др\./gu, '$1и другие'], [/(^|[^\p{L}])напр\./gu, '$1например'], [/(^|[^\p{L}])см\.(?=\s)/gu, '$1смотри'], [/(^|[^\p{L}])ул\.(?=\s)/gu, '$1улица'],
-    [/(^|[^\p{L}])им\.(?=\s)/gu, '$1имени'], [/(^|[^\p{L}])стр\.(?=\s*\d)/gu, '$1страница'], [/(^|[^\p{L}])рис\.(?=\s*\d)/gu, '$1рисунок']],
+    [/(^|[^\p{L}])и\s?др\./gu, '$1и другие'], [/(^|[^\p{L}])напр\./gu, '$1например'], [/(^|[^\p{L}])см\.(?=\s)/gu, '$1смотри'], [/(^|[^\p{L}])См\.(?=\s)/gu, '$1Смотри'], [/(^|[^\p{L}])ул\.(?=\s)/gu, '', ends('улиц', ['а', 'ы', 'е', 'у', 'ей', 'е'])], [/(^|[^\p{L}])г\.(?=\s+\p{Lu}\p{Ll})/gu, '', ends('город', ['', 'а', 'у', '', 'ом', 'е'])],
+    [/(^|[^\p{L}])им\.(?=\s+\p{Lu})/gu, '$1имени'], [/(^|[^\p{L}])стр\.(?=\s*\d)/gu, '', ends('страниц', ['а', 'ы', 'е', 'у', 'ей', 'е'])], [/(^|[^\p{L}])рис\.(?=\s*\d)/gu, '', ['рисунок', 'рисунка', 'рисунку', 'рисунок', 'рисунком', 'рисунке']]],
   uk: [[/(^|[^\p{L}])і\s?т\.\s?д\./gu, '$1і так далі'], [/(^|[^\p{L}])т\.\s?д\./gu, '$1так далі'], [/(^|[^\p{L}])і\s?т\.\s?п\./gu, '$1і таке інше'],
     [/(^|[^\p{L}])і\s?т\.\s?ін\./gu, '$1і таке інше'], [/(^|[^\p{L}])т\.\s?зв\./gu, '$1так званий'], [/(^|[^\p{L}])у\s?т\.\s?ч\./gu, '$1у тому числі'],
-    [/(^|[^\p{L}])напр\./gu, '$1наприклад'], [/(^|[^\p{L}])див\.(?=\s)/gu, '$1дивись'], [/(^|[^\p{L}])вул\.(?=\s)/gu, '$1вулиця'], [/(^|[^\p{L}])ім\.(?=\s)/gu, '$1імені']]
+    [/(^|[^\p{L}])напр\./gu, '$1наприклад'], [/(^|[^\p{L}])див\.(?=\s)/gu, '$1дивись'], [/(^|[^\p{L}])Див\.(?=\s)/gu, '$1Дивись'], [/(^|[^\p{L}])вул\.(?=\s)/gu, '', ['вулиця', 'вулиці', 'вулиці', 'вулицю', 'вулицею', 'вулиці']], [/(^|[^\p{L}])ім\.(?=\s+\p{Lu})/gu, '$1імені']]
 };
 
 // what every language gets: no emoji, no Markdown marks, links read as their site
@@ -1224,13 +1281,28 @@ function applyPronPost(par, lang) {
   d.phrases.forEach(function (r) { par = par.replace(r[0], r[1]); });
   if (d.acronyms) {
     var acMap = d.acronyms[1];
-    par = par.replace(d.acronyms[0], function (_, pre, tok) { return pre + (acMap[tok] || tok); });
+    par = par.replace(d.acronyms[0], function (m, pre, tok) {
+      var off = arguments[arguments.length - 2], src = arguments[arguments.length - 1];
+      if (ACR[tok] && (/[A-Za-z]\s*$/.test(src.slice(0, off) + pre) || /^\s*[A-Za-z]/.test(src.slice(off + m.length)))) return m;   // «Mac OS X»
+      return pre + (acMap[tok] || tok);
+    });
   }
   if (d.words) {
     var wMap = d.words[1];
     par = par.replace(d.words[0], function (_, pre, tok) { return pre + (wMap[tok.toLowerCase()] || tok); });
   }
   return par;
+}
+
+// «на ул. Ленина» -> «на улице», «из г. Киева» -> «из города», «см. рис. 5» -> «смотри рисунок»: in the case of the word before
+function abbrForm(lang, forms, before) {
+  var w = (/(\p{L}+)\s*$/u.exec(before) || [])[1], c = NOM;
+  w = w && w.toLowerCase();
+  if (/^(в|во|на|у|при)$/.test(w || '')) c = PREP;            // a place, not a direction
+  else if (/^(с|со|з|зі|із)$/.test(w || '')) c = GEN;         // from there
+  else if (/^(смотри|дивись)$/.test(w || '')) c = ACC;
+  else { c = prepCase(lang, w, ''); c = c == 'po' ? DAT : c == null ? NOM : c; }
+  return forms[c];
 }
 
 function prepare(par, lang) {
@@ -1241,8 +1313,9 @@ function prepare(par, lang) {
     ABBR[lang].forEach(function (r) {
       par = par.replace(r[0], function (m) {
         var off = arguments[arguments.length - 2], src = arguments[arguments.length - 1], after = src.slice(off + m.length);
-        var w = m.replace(r[0], r[1]); r[0].lastIndex = 0;
-        return w + (/\.$/.test(m) && /^\s*(\p{Lu}\p{Ll}|$)/u.test(after) ? '.' : '');
+        // the words by hand: a pattern that looks ahead does not match its own match alone, and «ул.» stayed «ул.» for ever
+        var a = arguments[1], w = r[2] ? a + abbrForm(lang, r[2], src.slice(0, off) + a) : r[1].replace('$1', a);
+        return w + (/\.$/.test(m) && r[0].source.indexOf('(?=') < 0 && /^\s*(\p{Lu}\p{Ll}|$)/u.test(after) ? '.' : '');
       });
     });
     try { par = normalizeSlav(par, lang); } catch (e) { warn('text step failed on «' + par.slice(0, 60) + '»: ' + e); }
@@ -1270,7 +1343,7 @@ function paragraphs(text) {
     // (but the next number of a list begins its own item: «1. Buy milk / 2. Call mom»)
     var num = /^(\d{1,3})[.)]\s/.exec(l), before = cur && num && /^(\d{1,3})[.)]\s/.exec(cur.text);
     var item = before && +num[1] == +before[1] + 1;
-    if (cur && !item && !/[.!?…:;»"”)]$/.test(cur.text) && /^[\p{Ll}\d,(«"]/u.test(l)) {
+    if (cur && !item && !/[.!?…:;»"”)।॥؟۔。！？｡]$/.test(cur.text) && /^[\p{Ll}\d,(«"]/u.test(l)) {
       cur.map.push(cur.map[cur.map.length - 1] + 1);
       cur.text += ' ' + l; cur.map = cur.map.concat(map);
     } else { if (cur) out.push(cur); cur = { text: l, map: map }; }
@@ -1283,9 +1356,27 @@ var UNIT_DOT = (function () {
   ['ru', 'uk'].forEach(function (l) { for (var k in UNITS[l]) if (/^[Ѐ-ӿ]+$/.test(k)) o[k] = 1; });
   return o;
 })();
+// Whether the full stop after `before` ends no sentence: «ул. Ленина», «А. С. Пушкин», «Dr. Smith», «No. 5».
+var NAMES = /(^|[^\p{L}])(ул|вул|[Сс]м|[Дд]ив|проф|акад|доц|просп|бул|наб|св|тов|Dr|Mr|Mrs|Ms|Prof)$/u, NUMBERED = /(^|[^\p{L}])(стр|стор|рис|мал|гл|разд|табл|No|Nr|Fig|Vol|Ch)$/u,
+  TOWN = /(^|[^\p{L}])(в|из|до|под|от|к|возле|около)\s+г$|(^|[^\p{L}])(у|в|з|із|зі|до|біля|від)\s+м$/iu,
+  NAMED = /(завод|парк|театр|школ|университет|институт|улиц|площад|музе|библиотек|больниц|фабрик|двор|стадион|академи|консерватори|колхоз|совхоз|преми|фонд|станци|клуб|центр|гимнази|лице|колледж|училищ|филармони|цирк|метро|аэропорт|канал|університет|інститут|вулиц|площ|бібліотек|лікар|академі|гімназі|ліце|філармоні)\p{L}*\s+(им|ім)$/iu,
+  LEAD = /^(The|Then|This|That|He|She|It|We|You|They|In|On|At|But|And|A|An|If|When|As|For|So|His|Her|Its|Our|Their|There)(?!\p{L})/u;
+function goesOn(before, after) {
+  if (/\d\s*(см|мал)$/.test(before)) return false;            // centimetres
+  if (NAMES.test(before) || NAMED.test(before) || (TOWN.test(before) && /^\p{Lu}/u.test(after))) return true;
+  if (NUMBERED.test(before) && /^\d/.test(after)) return true;
+  var m = /(^|[\s(«"„.])(\p{Lu})$/u.exec(before);
+  if (!m) return false;
+  if (/[Ѐ-ӿ]/.test(m[2])) return m[2] != 'Я' || m[1] == '.';
+  if (LEAD.test(after)) return false;                          // «in the U.S. The», «Plan B. Then»
+  // I, V, X, C, D, L, M alone may be a numeral or a pronoun: initials only beside another one
+  return !/[IVXLCDM]/.test(m[2]) || m[1] == '.' || /^\p{Lu}\./u.test(after) || /(^|\s)\p{Lu}\.\s\p{Lu}$/u.test(before);
+}
 // Sentences of a paragraph as [from, to) in it; one longer than `max` is cut at , ; — then at a space.
 function sentences(par, max) {
-  var s = par.text, re = /([.!?…]["»”)]*)\s+(?=["«„(\p{Lu}\d—–-])/gu, out = [], from = 0, m;
+  var s = par.text, out = [], from = 0, m;
+  // Letters without capitals (Chinese, Hindi, Arabic) begin a sentence as they are; 。 ends one with no space after it
+  var re = /([.!?…।॥؟۔]["»”)]*)\s+(?=["«„(\p{Lu}\p{Lo}\d—–-])|([。！？｡]["」』”）)]*)\s*/gu;
   var push = function (a, b) {
     while (b - a > max) {
       var x = s.slice(a, a + max), cut = x.lastIndexOf(', ');
@@ -1303,7 +1394,8 @@ function sentences(par, max) {
     var ab = m[1] == '.' && /^\d/.test(s.slice(m.index + m[0].length)) && /\d\s?([Ѐ-ӿ]+)$/.exec(s.slice(Math.max(0, m.index - 12), m.index));
     if (ab && UNIT_DOT[ab[1]]) continue;
     if (from == 0 && /^\d{1,3}$/.test(s.slice(0, m.index))) continue;   // «1. Buy milk»: the number belongs to its item
-    push(from, m.index + m[1].length); from = m.index + m[0].length;
+    if (m[1] == '.' && goesOn(s.slice(Math.max(from, m.index - 40), m.index), s.slice(m.index + m[0].length, m.index + m[0].length + 12))) continue;
+    push(from, m.index + (m[1] || m[2]).length); from = m.index + m[0].length;
   }
   push(from, s.length);
   return out;
@@ -1333,7 +1425,7 @@ function plan(text, lang, max, each) {
     }
     if (!l) l = last;
     // nothing to tell the first paragraphs by (a number, a date): the first language found later
-    if (!l) l = firstLang();
+    if (!l) l = firstLang() || lettersNone();
     if (l) last = l;
     if (CYRILLIC[l]) lastCyr = l;
     var ss = sentences(p, max).map(function (r) {
@@ -1346,7 +1438,7 @@ var PART = 1200;   // characters a job: ~10 s of speech; small enough to spread 
 
 // What follows a piece of a paragraph: 'par' after its last, 'sent' after a sentence end, 'cut' after a sentence
 // cut inside (one longer than the limit). The command joins parts, the app sentences: the same three joins.
-var END = /[.!?…]["»”)]*$/;
+var END = /[.!?…।॥؟۔。！？｡]["»”)」』）]*$/;
 function joinOf(text, last) { return last ? 'par' : END.test(text) ? 'sent' : 'cut'; }
 // A paragraph's sentences joined into parts of up to `max` characters: fewer, longer jobs for the workers.
 // inner: sentence ends inside a part (where the voice makes its own pause, measured in pauseOf())
@@ -1660,12 +1752,14 @@ function run(argv) {
     else if (x == '-h' || x == '--help') { out(USAGE); return; }
     else if (/^-[vrplfon]$/.test(x)) { if (i + 1 >= argv.length) die('missing value for ' + x + '\n' + USAGE); a[x[1]] = argv[++i]; }
     else if (x[0] == '-' && x != '-') die('unknown option ' + x + '\n' + USAGE);
+    else if (a.file !== null) die('one text at a time: ' + a.file + ', ' + x);
     else a.file = x;
   }
   if (/^zh$/i.test(a.l)) a.l = 'zh-Hans';     // the voices are named by script
   if (a.L !== null) { listVoices(a.L); return; }
   if (!a.file) die(USAGE);
-  var speed = parseFloat(a.r), pitch = parseFloat(a.p);
+  var num = function (s) { s = String(s).replace(',', '.'); return /^\d*\.?\d+$/.test(s) ? parseFloat(s) : NaN; };   // «1,5» was read as 1
+  var speed = num(a.r), pitch = num(a.p);
   if (!(speed >= 0.56 && speed <= 3.93)) die('speed ' + a.r + ' is outside 0.6-3.9');
   if (!(pitch >= 0.5 && pitch <= 2)) die('pitch ' + a.p + ' is outside 0.5-2');
 
@@ -1673,6 +1767,7 @@ function run(argv) {
   if (a.file == '-') text = $.NSString.alloc.initWithDataEncoding($.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile, $.NSUTF8StringEncoding).js;
   else { if (!exists(a.file)) die('no such file: ' + a.file); text = readText(a.file); }
   if (text == null) die('cannot read ' + a.file + ' as text');
+  if (/^(%PDF-|PK\u0003\u0004|\{\\rtf|bplist)/.test(text) || /^ÐÏ|^РП\u0011а/.test(text)) die(a.file + ' is a document, not plain text: open it in TTS, or convert it first (textutil -convert txt, pdftotext)');
   if (!text.trim()) die('text is empty');
 
   // paragraphs with their language, sentences prepared (the text step), as the app gets them
@@ -1681,16 +1776,18 @@ function run(argv) {
   var first = pars.map(function (p) { return p.lang; }).filter(Boolean)[0] || 'ru';
 
   // voices: the named ones for their languages, the best of the gender for the rest
-  var gender = 2, named = {};
+  var gender = 2, named = {}, asked = [];
   a.v.split(',').forEach(function (q) {
     q = q.trim();
     if (q == 'female') gender = 2; else if (q == 'male') gender = 1;
-    else if (q) { var v = findVoice(q); if (!v) die('no voice «' + q + '»; see tts -L'); named[v.code] = v; if (v.gender) gender = v.gender; }
+    else if (q) { var v = findVoice(q); if (!v) die('no voice «' + q + '»; see tts -L'); named[v.code] = v; asked.push(q.toLowerCase()); if (v.gender) gender = v.gender; }
   });
+  // «Voice 2» is the name of a voice in every language: in each the one it has
+  var namesake = function (code) { return voices().filter(function (v) { return v.code == code && asked.indexOf(v.name.toLowerCase()) >= 0; })[0]; };
   var voiceOf = {}, fallbackNote = {};
   function pick(code) {
     if (voiceOf[code] !== undefined) return voiceOf[code];
-    var v = named[code] || best(code, gender);
+    var v = named[code] || namesake(code) || best(code, gender);
     if (!v && code.indexOf('-') > 0) v = best(code.split('-')[0], gender);
     if (!v) { v = named[first] || best(first, gender) || best('en', gender); if (!fallbackNote[code]) { warn('no voice for «' + code + '», read with ' + (v ? v.name : '?')); fallbackNote[code] = 1; } }
     return (voiceOf[code] = v);
