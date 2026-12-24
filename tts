@@ -867,15 +867,20 @@ function normalizeSlav(par, lang) {
       if (t[i + 1] == '-' && isWord(i + 2)) { emit(lang == 'ru' ? 'и-и ' : 'ші '); i += 2; continue; }
       emit(AI[abbrCase(i)]); i++; continue;
     }
-    // LLM, RAM, USA read as Russian words: in the case of their place, as ИИ is; not in a name («OS X») or a compound
-    if (lang == 'ru' && isWord(i) && ACR[tok] && t[i + 1] != '-' && t[i - 1] != '-' && !LATIN.test(t[skipSp(i + 1)] || '') && !(isSp(i - 1) && LATIN.test(t[i - 2] || ''))) {
-      var ac = abbrCase(i), bk = wordsBack(i, 1)[0];
-      if (ac == NOM && isSp(i - 1) && (isNum(i - 2) || U[t[i - 2]])) ac = GEN;     // «16 ГБ RAM»
-      // a direct object: «использует LLM»; a verb in -ся has none
-      else if (ac == NOM && bk && AIRULES.ru.verb.test(bk) && !/(ся|сь)$/.test(bk)) ac = ACC;
-      // «в OS», «на GUI»: where, unless something goes or is put there
-      if (ac == ACC && /^(в|во|на)$/.test(bk || '') && !/(ехал|ехат|едет|еду|лете|лети|шёл|шла|шли|войти|попа|загру|помест|полож|вложи|встро|добав|перев|отправ|запис|постав|экспорт|прода|инвест|вступ|верн|переш|переход|подключ)/.test(wordsBack(i, 4).slice(1).join(' '))) ac = PREP;
-      emit(ACR[tok][ac]); i++; continue;
+    // LLM, RAM, USA read as Russian words: in the case of their place, as ИИ is, where the place says it plainly
+    var acr = lang == 'ru' && isWord(i) && t[i + 1] != '-' && t[i - 1] != '-' && formsOf(tok);
+    if (acr && !inName(tok, t.slice(Math.max(0, i - 2), i).join(''), t.slice(i + 1, i + 3).join(''))) {
+      var ac = NOM, bk = wordsBack(i, 4), near = isSp(i - 1) ? t[i - 2] || '' : '';
+      if (/^\d+$/.test(near)) {     // «5 LLM», «10 URL»; «в 2025 LLM стали умнее»: the number is the year's
+        if (!(near.length == 4 && +near > 1900 && +near < 2100) && !(+near % 10 == 1 && +near % 100 != 11)) ac = acr[6] && !(+near % 10 >= 2 && +near % 10 <= 4 && (+near % 100 < 12 || +near % 100 > 14)) ? 6 : GEN;
+      } else if (Object.prototype.hasOwnProperty.call(U, near) || MASS.test(bk[0] || '')) ac = GEN;     // «16 ГБ RAM», «объём VRAM»
+      else {
+        ac = abbrCase(i);
+        if (ac == NOM && TAKES.test(bk[0] || '')) ac = ACC;     // «использует LLM»
+        // where, not whither: «в OS есть», «на HDD лежит»; «цены на RAM», «перейти на OS»
+        if (ac == ACC && (/^во?$/.test(bk[0] || '') || (bk[0] == 'на' && /^(OS|HDD|UI|GUI|TUI|LAN|WAN)$/.test(tok))) && !GOES.test(bk.slice(1).join(' '))) ac = PREP;
+      }
+      emit(acr[ac]); i++; continue;
     }
     // KYC-верификация: a Latin abbreviation glued to a Cyrillic word by a hyphen is read apart
     if (isWord(i) && /^[A-Z]{2,}$/.test(tok) && t[i + 1] == '-' && isWord(i + 2) && /^[Ѐ-ӿ]/.test(t[i + 2])) {
@@ -1148,44 +1153,24 @@ function normalizeSlav(par, lang) {
   return r;
 }
 
-// Latin abbreviations read as Russian words, by case: nominative, genitive, dative, accusative, instrumental, prepositional
-var ACR = (function () {
-  var o = {}, of = function (names, forms) { names.split(' ').forEach(function (n) { o[n] = forms; }); };
-  var adj = function (a, n) { return a.map(function (x, k) { return x + ' ' + n[k]; }); };
-  var fem = ['ая', 'ой', 'ой', 'ую', 'ой', 'ой'], a1 = ['а', 'ы', 'е', 'у', 'ой', 'е'], neut = ['ие', 'ия', 'ию', 'ие', 'ием', 'ии'];
-  of('LLM', adj(ends('языков', fem), m6('модел', ['ь', 'и', 'и', 'ь', 'ью', 'и'])));
-  of('LLMs', adj(ends('языков', ['ые', 'ых', 'ым', 'ые', 'ыми', 'ых']), m6('модел', ['и', 'ей', 'ям', 'и', 'ями', 'ях'])));
-  of('RAM', ends('оперативк', ['а', 'и', 'е', 'у', 'ой', 'е']));
-  of('VRAM', ends('видеопамят', ['ь', 'и', 'и', 'ь', 'ью', 'и']));
-  of('NPU', ends('нейропроцессор', ['', 'а', 'у', '', 'ом', 'е']));
-  of('HDD', adj(ends('жёстк', ['ий', 'ого', 'ому', 'ий', 'им', 'ом']), ends('диск', ['', 'а', 'у', '', 'ом', 'е'])));
-  of('LAN', adj(ends('локальн', fem), ends('сет', ['ь', 'и', 'и', 'ь', 'ью', 'и'])));
-  of('WAN', adj(['внешняя', 'внешней', 'внешней', 'внешнюю', 'внешней', 'внешней'], ends('сет', ['ь', 'и', 'и', 'ь', 'ью', 'и'])));
-  of('OS', adj(ends('операционн', fem), ends('систем', a1)));
-  of('IDE', ends('сред', a1).map(function (x) { return x + ' разработки'; }));
-  of('GUI', adj(ends('графическ', ['ий', 'ого', 'ому', 'ий', 'им', 'ом']), ends('интерфейс', ['', 'а', 'у', '', 'ом', 'е'])));
-  of('TUI', adj(ends('текстов', ['ый', 'ого', 'ому', 'ый', 'ым', 'ом']), ends('интерфейс', ['', 'а', 'у', '', 'ом', 'е'])));
-  of('UI', ends('интерфейс', ['', 'а', 'у', '', 'ом', 'е']));
-  of('QA', ends('тестирован', neut));
-  of('URL', ['ссылка', 'ссылки', 'ссылке', 'ссылку', 'ссылкой', 'ссылке']);
-  of('CEO', ends('гендиректор', ['', 'а', 'у', 'а', 'ом', 'е']));
-  of('CTO', ends('техдиректор', ['', 'а', 'у', 'а', 'ом', 'е']));
-  of('CFO', ends('финдиректор', ['', 'а', 'у', 'а', 'ом', 'е']));
-  of('EU', ends('Евросоюз', ['', 'а', 'у', '', 'ом', 'е']));
-  of('USA', ['Соединённые Штаты Америки', 'Соединённых Штатов Америки', 'Соединённым Штатам Америки', 'Соединённые Штаты Америки', 'Соединёнными Штатами Америки', 'Соединённых Штатах Америки']);
-  of('UK', ends('Великобритани', ['я', 'и', 'и', 'ю', 'ей', 'и']));
-  of('TTS', ends('синтез', ['', 'а', 'у', '', 'ом', 'е']).map(function (x) { return x + ' речи'; }));
-  of('STT ASR', ends('распознаван', neut).map(function (x) { return x + ' речи'; }));
-  of('OCR', ends('распознаван', neut).map(function (x) { return x + ' текста'; }));
-  return o;
-})();
+// Latin abbreviations read as Russian words: their forms by case are `cases` in pronounce.json (nominative, genitive, dative,
+// accusative, instrumental, prepositional, and for what is counted the genitive plural)
+function formsOf(tok) {
+  var p = /^[A-Za-z]{2,5}$/.test(tok) && loadPron(), c = p && p.ru && p.ru.cases;
+  return c && Object.prototype.hasOwnProperty.call(c, tok) ? c[tok] : null;
+}
+// beside another Latin word these are a part of a name («OS X», «UK Finance»); a CEO is a CEO beside his company too
+function inName(tok, before, after) { return !/^C[ETF]O$/.test(tok) && (/[A-Za-z]\s*$/.test(before) || /^\s*[A-Za-z]/.test(after)); }
+var TAKES = /^(использ|примен|созда[лтвёе]|обуч|запуст|запуска|покупа[ето]|купи|выпуст|выпуска[ею]|представи|увелич|уменьш|добав|откры[лтв]|откро|постро|разраб(от|ат)|обнов|замен|установ|провер|тестир|сравн|выбра|выбир|нашл|получ|удал|скач|загру[зж]|возгл)\p{L}*(ть|ти|л|ла|ли|ет|ёт|ит|ют|ят|ут|ат|в)$/u;
+var MASS = /^(объ[её]м|цен[аыуе]?$|стоимост|размер|количеств|част[ьи]|гигабайт|мегабайт|терабайт|нехватк|дефицит|запас|верси|модул|объемо|потреблени|расход|подорожани|глав[аыуе]$|пост[аеу]?$|мест[оауе]$|заявлени|слов[ао]?$|граждан|жител|границ|правительств|президент|столиц)/;
+var GOES = /(ехал|ехат|едет|еду|лете|лети|ш[её]л|шла|шли|войти|вой[дт]|попа|загру|помест|полож|вложи|встро|добав|перев|перей|перех|переш|отправ|запис|постав|став|экспорт|прода|инвест|вступ|верн|подключ|устан|цен|спрос|курс|скид|прав|влия|наде|рассчи|смотр|похож|обмен|нагруз)/;
 
 // abbreviations that are not about numbers; [the pattern, the words, the word's cases when it takes one (abbrForm)]
 var ABBR = {
   ru: [[/(^|[^\p{L}])т\.\s?е\./gu, '$1то есть'], [/(^|[^\p{L}])и\s?т\.\s?д\./gu, '$1и так далее'], [/(^|[^\p{L}])и\s?т\.\s?п\./gu, '$1и тому подобное'],
     [/(^|[^\p{L}])т\.\s?к\./gu, '$1так как'], [/(^|[^\p{L}])т\.\s?н\./gu, '$1так называемый'], [/(^|[^\p{L}])в\s?т\.\s?ч\./gu, '$1в том числе'],
     [/(^|[^\p{L}])и\s?др\./gu, '$1и другие'], [/(^|[^\p{L}])напр\./gu, '$1например'], [/(^|[^\p{L}])см\.(?=\s)/gu, '$1смотри'], [/(^|[^\p{L}])См\.(?=\s)/gu, '$1Смотри'], [/(^|[^\p{L}])ул\.(?=\s)/gu, '', ends('улиц', ['а', 'ы', 'е', 'у', 'ей', 'е'])], [/(^|[^\p{L}])г\.(?=\s+\p{Lu}\p{Ll})/gu, '', ends('город', ['', 'а', 'у', '', 'ом', 'е'])],
-    [/(^|[^\p{L}])им\.(?=\s+\p{Lu})/gu, '$1имени'], [/(^|[^\p{L}])стр\.(?=\s*\d)/gu, '', ends('страниц', ['а', 'ы', 'е', 'у', 'ей', 'е'])], [/(^|[^\p{L}])рис\.(?=\s*\d)/gu, '', ['рисунок', 'рисунка', 'рисунку', 'рисунок', 'рисунком', 'рисунке']]],
+    [/(^|[^\p{L}])им\.(?=\s+\p{Lu})/gu, '$1имени'], [/(^|[^\p{L}])стр\.(?=\s*\d)/gu, '', ends('страниц', ['а', 'ы', 'е', 'у', 'ей', 'е'])], [/(^|[^\p{L}])рис\.(?=\s*\d+(?![\d.,]*\s*(?:кг|г|гр|тонн|т|пач|%|₽|руб|грн)))/gu, '', ['рисунок', 'рисунка', 'рисунку', 'рисунок', 'рисунком', 'рисунке']]],
   uk: [[/(^|[^\p{L}])і\s?т\.\s?д\./gu, '$1і так далі'], [/(^|[^\p{L}])т\.\s?д\./gu, '$1так далі'], [/(^|[^\p{L}])і\s?т\.\s?п\./gu, '$1і таке інше'],
     [/(^|[^\p{L}])і\s?т\.\s?ін\./gu, '$1і таке інше'], [/(^|[^\p{L}])т\.\s?зв\./gu, '$1так званий'], [/(^|[^\p{L}])у\s?т\.\s?ч\./gu, '$1у тому числі'],
     [/(^|[^\p{L}])напр\./gu, '$1наприклад'], [/(^|[^\p{L}])див\.(?=\s)/gu, '$1дивись'], [/(^|[^\p{L}])Див\.(?=\s)/gu, '$1Дивись'], [/(^|[^\p{L}])вул\.(?=\s)/gu, '', ['вулиця', 'вулиці', 'вулиці', 'вулицю', 'вулицею', 'вулиці']], [/(^|[^\p{L}])ім\.(?=\s+\p{Lu})/gu, '$1імені']]
@@ -1239,7 +1224,7 @@ function loadPron() {
     var raw = JSON.parse(readText(p) || '{}'), built = {};
     Object.keys(raw).forEach(function (lang) {
       if (lang == 'version') return;
-      var d = raw[lang] || {}, entry = { pre: [], phrases: [], acronyms: null, words: null };
+      var d = raw[lang] || {}, entry = { pre: [], phrases: [], cases: d.cases || {}, acronyms: null, words: null };
       (d.pre || []).forEach(function (r) { entry.pre.push([new RegExp(r[0], (r[2] || '') + 'g'), r[1]]); });
       var phKeys = Object.keys(d.phrases || {}).sort(function (a, b) { return b.length - a.length; });
       phKeys.forEach(function (k) {
@@ -1283,7 +1268,7 @@ function applyPronPost(par, lang) {
     var acMap = d.acronyms[1];
     par = par.replace(d.acronyms[0], function (m, pre, tok) {
       var off = arguments[arguments.length - 2], src = arguments[arguments.length - 1];
-      if (ACR[tok] && (/[A-Za-z]\s*$/.test(src.slice(0, off) + pre) || /^\s*[A-Za-z]/.test(src.slice(off + m.length)))) return m;   // «Mac OS X»
+      if (formsOf(tok) && inName(tok, src.slice(0, off) + pre, src.slice(off + m.length))) return m;   // «Mac OS X»
       return pre + (acMap[tok] || tok);
     });
   }
@@ -1298,8 +1283,11 @@ function applyPronPost(par, lang) {
 function abbrForm(lang, forms, before) {
   var w = (/(\p{L}+)\s*$/u.exec(before) || [])[1], c = NOM;
   w = w && w.toLowerCase();
-  if (/^(в|во|на|у|при)$/.test(w || '')) c = PREP;            // a place, not a direction
-  else if (/^(с|со|з|зі|із)$/.test(w || '')) c = GEN;         // from there
+  var go = GOES.test((/(\p{L}+\s+){0,3}$/u.exec(before.slice(-60).replace(/\p{L}+\s*$/u, '')) || [''])[0]);
+  if (/^(в|во|на|при)$/.test(w || '') || (lang == 'uk' && w == 'у')) c = go && w != 'при' ? ACC : PREP;    // where, or whither
+  else if (/^(с|со|з|зі|із|у)$/.test(w || '')) c = GEN;       // from there, beside it
+  else if (lang == 'uk' && w == 'по') c = DAT;
+  else if (/^(жител|жите|угол|угл|ріг|мэр|мер[аоу]?$|конц|кінц|начал|центр|район|карт|мап|администрац|адміністрац|окраин|околиц|сторон)/.test(w || '')) c = GEN;
   else if (/^(смотри|дивись)$/.test(w || '')) c = ACC;
   else { c = prepCase(lang, w, ''); c = c == 'po' ? DAT : c == null ? NOM : c; }
   return forms[c];
@@ -1312,6 +1300,7 @@ function prepare(par, lang) {
     // an abbreviation that ends a sentence keeps the full stop: «и т. д. Потом» -> «и так далее. Потом»
     ABBR[lang].forEach(function (r) {
       par = par.replace(r[0], function (m) {
+        if (/^\s?см\.$/.test(m) && /\d$/.test(arguments[arguments.length - 1].slice(0, arguments[arguments.length - 2]))) return m;   // «5 см. и»: centimetres
         var off = arguments[arguments.length - 2], src = arguments[arguments.length - 1], after = src.slice(off + m.length);
         // the words by hand: a pattern that looks ahead does not match its own match alone, and «ул.» stayed «ул.» for ever
         var a = arguments[1], w = r[2] ? a + abbrForm(lang, r[2], src.slice(0, off) + a) : r[1].replace('$1', a);
@@ -1358,15 +1347,18 @@ var UNIT_DOT = (function () {
 })();
 // Whether the full stop after `before` ends no sentence: «ул. Ленина», «А. С. Пушкин», «Dr. Smith», «No. 5».
 var NAMES = /(^|[^\p{L}])(ул|вул|[Сс]м|[Дд]ив|проф|акад|доц|просп|бул|наб|св|тов|Dr|Mr|Mrs|Ms|Prof)$/u, NUMBERED = /(^|[^\p{L}])(стр|стор|рис|мал|гл|разд|табл|No|Nr|Fig|Vol|Ch)$/u,
-  TOWN = /(^|[^\p{L}])(в|из|до|под|от|к|возле|около)\s+г$|(^|[^\p{L}])(у|в|з|із|зі|до|біля|від)\s+м$/iu,
+TOWN = /(^|[^\p{L}\d.\s]\s*|\p{L}\s+)[гм]$/u,          // «жители г. Тулы»; after a number a year, grams, metres
   NAMED = /(завод|парк|театр|школ|университет|институт|улиц|площад|музе|библиотек|больниц|фабрик|двор|стадион|академи|консерватори|колхоз|совхоз|преми|фонд|станци|клуб|центр|гимнази|лице|колледж|училищ|филармони|цирк|метро|аэропорт|канал|університет|інститут|вулиц|площ|бібліотек|лікар|академі|гімназі|ліце|філармоні)\p{L}*\s+(им|ім)$/iu,
   LEAD = /^(The|Then|This|That|He|She|It|We|You|They|In|On|At|But|And|A|An|If|When|As|For|So|His|Her|Its|Our|Their|There)(?!\p{L})/u;
+// a letter that names a kind: «витамин С. Он», «Plan A. Next»
+var LETTERED = /(витамин|вариант|план|пункт|класс|групп|букв|блок|корпус|тип|категори|серии|серия|вітамін|варіант|клас|літер|plan|vitamin|option|type|class|grade|group|section|part|appendix|team|category|series|level)\p{L}*\s+["«„(]?\p{Lu}$/iu;
 function goesOn(before, after) {
   if (/\d\s*(см|мал)$/.test(before)) return false;            // centimetres
+  if (/рис$/.test(before) && /^\d[\d.,]*\s*(кг|г|гр|тонн|т|пач|%|₽|руб|грн)/.test(after)) return false;
   if (NAMES.test(before) || NAMED.test(before) || (TOWN.test(before) && /^\p{Lu}/u.test(after))) return true;
   if (NUMBERED.test(before) && /^\d/.test(after)) return true;
   var m = /(^|[\s(«"„.])(\p{Lu})$/u.exec(before);
-  if (!m) return false;
+  if (!m || LETTERED.test(before)) return false;
   if (/[Ѐ-ӿ]/.test(m[2])) return m[2] != 'Я' || m[1] == '.';
   if (LEAD.test(after)) return false;                          // «in the U.S. The», «Plan B. Then»
   // I, V, X, C, D, L, M alone may be a numeral or a pronoun: initials only beside another one

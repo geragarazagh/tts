@@ -474,7 +474,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         nowPlaying.onSkip = { [weak self] in self?.skip($0) }
         player.onError = { [weak self] e in self?.report(L("The sound could not start"), e) }
         player.onEnd = { [weak self] in   // the first one was said when it happened
-            if let self, let n = self.player.speech?.failedCount, n > 1 { self.report(L("Speech could not be made"), "\(n) sentences were left out.") }
+            if let self, let s = self.player.speech, case let n = s.failedCount, n > 1, !s.leftOutSaid {
+                s.leftOutSaid = true
+                self.report(L("Speech could not be made"), "\(n) sentences were left out.")
+            }
         }
         samplePlayer.onError = { [weak self] e in self?.stopListening(); self?.report(L("The sound could not start"), e) }
         samplePlayer.onEnd = { [weak self] in self?.stopListening() }
@@ -509,7 +512,10 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                 try fm.createDirectory(at: Self.kept.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Data(textView.string.utf8).write(to: Self.kept, options: .atomic)
                 try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.kept.path)
-            } else if fm.fileExists(atPath: Self.kept.path) { try fm.removeItem(at: Self.kept) }
+            } else {
+                if fm.fileExists(atPath: Self.kept.path) { try fm.removeItem(at: Self.kept) }
+                for f in Self.setAside { try fm.removeItem(at: f) }   // cleared is cleared, what was put aside too
+            }
             keptVersion = textVersion
             keepFailed = false
         } catch {
@@ -524,13 +530,16 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     /// A text that hung or crashed the start would do so at every one: after two starts in a row that did not last ten seconds
     /// nor quit by themselves it is put aside, and where is said.
+    private static var setAside: [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: kept.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("Text, not opened") }
+    }
     func bringBackSafely() {
         let d = UserDefaults.standard, key = "startsBroken", broken = d.integer(forKey: key)
         if broken >= 2, FileManager.default.fileExists(atPath: Self.kept.path) {
-            let aside = Self.kept.deletingLastPathComponent().appendingPathComponent("Text, not opened.txt")
-            try? FileManager.default.removeItem(at: aside)
+            let n = Self.setAside.count, aside = Self.kept.deletingLastPathComponent().appendingPathComponent("Text, not opened\(n > 0 ? " \(n + 1)" : "").txt")
             if (try? FileManager.default.moveItem(at: Self.kept, to: aside)) != nil {
-                DispatchQueue.main.async { self.report(L("The last text was not opened: TTS had stopped at it twice"), aside.path) }
+                DispatchQueue.main.async { self.report(L("The last text was not opened: TTS had stopped twice right after its start"), aside.path) }
             }
         }
         d.set(broken >= 2 ? 0 : broken + 1, forKey: key)
@@ -603,6 +612,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     private func voicesChanged() {
         if voicePopover.isShown { voiceList.build(language: listLanguage, voices: Engine.shared.voices); refreshVoices() }
         pickVoices { [weak self] in
+            self?.restartSpeech()   // a voice that went, or a better one that came, goes on from the same sentence
             guard let self, let v = self.voiceMap[self.listLanguage] else { return }
             Engine.shared.warm(voice: v)
         }
@@ -675,6 +685,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     }
 
     private func openVoiceSettings() {
+        interrupted = false   // he goes to System Settings: nothing starts behind him
         voicePopover.performClose(nil)
         // System Settings › Accessibility › Spoken Content (macOS 13 and later), where System Voice › Manage Voices
         // downloads Siri's voices; the app reads the voices again when it comes back to the front.
@@ -905,6 +916,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             if !player.isPlaying { player.play() }
             return
         }
+        if player.isPlaying { player.pause() }   // another voice is on its way: togglePlay alone would only pause
         playFrom = at
         playWhenPlanned = false
         togglePlay()
@@ -991,7 +1003,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
 
     func popoverDidClose(_ n: Notification) {
         stopListening()
-        if interrupted, player.speech != nil { togglePlay() }   // what a sample had stopped goes on
+        // What a sample had stopped goes on, but not aloud over the loudspeaker when the headphones went meanwhile.
+        if interrupted, player.speech != nil, !player.isPlaying, !Player.isLoudspeaker(Player.output()) || Player.isLoudspeaker(player.device) { togglePlay() }
         interrupted = false
     }
     private var interrupted = false
@@ -1451,7 +1464,9 @@ extension MainWindow {
     func control(_ cmd: String, _ arg: String, _ r: ControlReply, waited: Int = 0) {
         if saving != nil, ["open", "paste", "speed", "voice"].contains(cmd) { return r.end("error", "An MP3 is being saved.") }
         // Right after `open` the language of the text is not known yet, and «Voice 2» would be the English one.
-        if ["voice", "voices", "sample"].contains(cmd), hasText, plan?.version != textVersion, waited < 200 {
+        let known = plan.map { p in p.version == textVersion && p.langs.allSatisfy { voiceMap[$0] != nil } } ?? false
+        if ["voice", "voices", "sample"].contains(cmd), hasText, !known {
+            guard waited < 160 else { return r.end("error", "The text is still being prepared.") }   // sooner than tts-cli stops waiting
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.control(cmd, arg, r, waited: waited + 1) }
             return
         }
@@ -1465,7 +1480,7 @@ extension MainWindow {
                 "duration": player.speech != nil ? Double(player.total) / Double(Speech.rate) : 0,
             ]
             if let f = fileName { o["file"] = f }
-            if let id = voiceMap[listLanguage], let v = Engine.shared.voices.first(where: { $0.id == id }) {
+            if let id = voiceMap[listLanguage], let v = Engine.shared.voices.first(where: { $0.id == id }), v.code == listLanguage {
                 o["voice"] = VoiceMenu.title(v, among: VoiceMenu.voices(of: listLanguage, in: Engine.shared.voices))
             }
             if let p = lastProblem { o["lastProblem"] = p }
@@ -1499,6 +1514,7 @@ extension MainWindow {
         case "pause":
             if player.isPlaying { togglePlay() }
             playWhenPlanned = false
+            interrupted = false
             refreshPlayer()
             r.end("ok", "Paused.")
         case "back", "forward":
