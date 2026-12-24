@@ -49,6 +49,7 @@ private final class Driver: SPUStandardUserDriver {
     private var updater: SPUUpdater!
     private var standard: SPUStandardUserDriver!
     private var waiting = false        // a found update sits behind other windows
+    private var offered = false        // Sparkle's window with a found update is open, in front or behind
     private var asked: ControlReply?   // the running check was asked by the command line, which reads its steps
     private var found: String?         // the version that check found
 
@@ -81,6 +82,8 @@ private final class Driver: SPUStandardUserDriver {
     /// `update` from the command line: one check, answered here, its steps sent back as lines «<state> <text>»:
     /// progress (more follows), current, installing (the app quits and Sparkle starts the new one), busy, error.
     func checkAsked(_ r: ControlReply) {
+        // Asking again in a minute could not help: this session ends with the person's answer in that window.
+        if offered { check(); return r.end("error", "\(name) already offers an update; its window is in front now.") }
         guard asked == nil, updater.sessionInProgress == false, updater.canCheckForUpdates else {
             // «busy»: the command asks again a few times (right after a launch Sparkle's own first check runs).
             return r.end("busy", "An update is already being checked or installed; try again in a minute.")
@@ -105,7 +108,7 @@ private final class Driver: SPUStandardUserDriver {
 
     nonisolated func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
         let behind = !state.userInitiated
-        MainActor.assumeIsolated { waiting = behind }
+        MainActor.assumeIsolated { waiting = behind; offered = true }
     }
 
     nonisolated func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
@@ -113,7 +116,7 @@ private final class Driver: SPUStandardUserDriver {
     }
 
     nonisolated func standardUserDriverWillFinishUpdateSession() {
-        MainActor.assumeIsolated { waiting = false }
+        MainActor.assumeIsolated { waiting = false; offered = false }
     }
 
     // MARK: SPUUserDriver: Sparkle's own window, or the command's answers while `asked`
