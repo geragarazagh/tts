@@ -126,6 +126,7 @@ enum Speed {
 
     func isDone(_ p: Int) -> Bool { if case .done = states[p] { return true }; return false }
     func isFailed(_ p: Int) -> Bool { if case .failed = states[p] { return true }; return false }
+    var failedCount: Int { parts.indices.reduce(0) { $0 + (isFailed($1) ? 1 : 0) } }
     func failure(_ p: Int) -> String { if case .failed(let e) = states[p] { return e }; return "" }
 
     /// The sentences that could not be spoken are tried again: a save asked for once more is not lost to the first try.

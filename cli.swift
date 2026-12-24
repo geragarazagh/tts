@@ -160,6 +160,10 @@ private func one(_ command: String, timeout: Double = 10) -> String {
 
     case "stop":
         noArgs()
+        // Quitting is refused under the sheet of a save, and the kill after five seconds took the MP3 with it.
+        _ = controlRequest("status") { state, text in
+            if state == "ok", ((try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any])?["saving"] as? Bool == true { fail("An MP3 is being saved.") }
+        }
         others().forEach { $0.terminate() }
         if !waitFor(5, { others().isEmpty }) { others().forEach { $0.forceTerminate() } }
         guard waitFor(5, { others().isEmpty }) else { fail("TTS did not quit.") }

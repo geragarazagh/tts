@@ -38,6 +38,7 @@ import CoreAudio
     func load(_ s: Speech?, part p: Int = 0, speak: Bool = true) {
         stopNode()
         speech = s
+        ended = false
         part = max(0, min(p, (s?.parts.count ?? 1) - 1)); frame = 0
         if speak || isPlaying { s?.listen(from: part) } else { s?.askUsual() }   // the pauses alone, for the time shown
         if isPlaying { startNode() }
@@ -70,7 +71,9 @@ import CoreAudio
         guard let s = speech, !s.parts.isEmpty else { return }
         s.listen(from: part)
         isPlaying = true
+        ended = false
         startNode()
+        guard isPlaying else { onChange?(); return }   // the output did not start: said by onError
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -107,7 +110,10 @@ import CoreAudio
     /// forward never goes past what is spoken.
     func skip(seconds: Double) {
         guard let s = speech else { return }
-        let here = position
+        // Played to its end it stands at the start again; back from there is back from the end.
+        let atEnd = ended && seconds < 0 && !isPlaying && part == 0 && frame == 0
+        let here = atEnd ? (part: s.parts.count - 1, frame: s.slot(s.parts.count - 1)) : position
+        ended = false
         var p = here.part, f = here.frame + Int(seconds * Double(Speech.rate))
         while f < 0 && p > 0 {
             p -= 1
@@ -121,7 +127,12 @@ import CoreAudio
             if f < len || !s.isDone(p) { f = min(f, max(0, s.available(p) - 1)); break }
             f -= len; p += 1
         }
-        if p >= s.parts.count { finish(); return }
+        if p >= s.parts.count {   // past the end: its last second, not the start of the text
+            guard let last = s.parts.indices.last(where: { !s.isFailed($0) }) else { finish(); return }
+            let near = max(0, s.available(last) - Speech.rate)
+            seek(part: last, frame: here.part == last ? max(here.frame, near) : near)
+            return
+        }
         seek(part: p, frame: f)
     }
 
@@ -148,7 +159,10 @@ import CoreAudio
         node.reset()
     }
 
+    private var ended = false   // it stands at the start because it has played to its end
+
     private func finish() {
+        ended = true
         isPlaying = false
         isWaiting = false
         stopNode()

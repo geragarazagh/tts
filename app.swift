@@ -46,7 +46,7 @@ import UniformTypeIdentifiers
 
     func applicationDidFinishLaunching(_ n: Notification) {
         window = MainWindow()
-        window.bringBack()   // before a file it is opened with: ⌘Z then gives the kept text back
+        window.bringBackSafely()   // before a file it is opened with: ⌘Z then gives the kept text back
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         _ = Updates.shared

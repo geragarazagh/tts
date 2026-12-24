@@ -74,6 +74,8 @@ enum VoiceMenu {
 /// The round waveform button of one row.
 final class ListenButton: NSView {
     var onPress: (() -> Void)?
+    /// Whose sample it plays: only spoken, every button of the list was called «Listen».
+    var voice = "" { didSet { update() } }
     private let image = NSImageView()
     private let spinner = NSProgressIndicator()
     enum State { case idle, loading, playing }
@@ -118,7 +120,7 @@ final class ListenButton: NSView {
             if state == .playing { image.addSymbolEffect(.variableColor.iterative.reversing) } else { image.removeAllSymbolEffects() }
         }
         toolTip = on ? L("Stop") : L("Listen")
-        setAccessibilityLabel(toolTip)
+        setAccessibilityLabel(voice.isEmpty ? toolTip : "\(toolTip ?? ""), \(voice)")
     }
 }
 
@@ -172,7 +174,10 @@ final class VoiceRow: NSView {
         NSLayoutConstraint.activate(c)
         setAccessibilityElement(true)
         setAccessibilityRole(detail == nil ? .radioButton : .link)
-        setAccessibilityLabel(title)
+        setAccessibilityLabel(detail.map { "\(title) \($0)" } ?? title)
+        listen.voice = title
+        // A row that is an element of its own hides what stands in it: the button is offered as its action.
+        if detail == nil { setAccessibilityCustomActions([NSAccessibilityCustomAction(name: L("Listen")) { [weak self] in self?.listen.onPress?(); return true }]) }
     }
     required init?(coder: NSCoder) { fatalError() }
 
