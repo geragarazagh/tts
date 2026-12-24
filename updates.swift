@@ -52,6 +52,7 @@ private final class Driver: SPUStandardUserDriver {
     private var offered = false        // Sparkle's window with a found update is open, in front or behind
     private var asked: ControlReply?   // the running check was asked by the command line, which reads its steps
     private var found: String?         // the version that check found
+    private var off: String?           // why Sparkle did not start
 
     override init() {
         let c: AnyClass = URLSessionConfiguration.self
@@ -61,7 +62,7 @@ private final class Driver: SPUStandardUserDriver {
         super.init()
         standard = Driver(hostBundle: .main, delegate: self)
         updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: nil)
-        do { try updater.start() } catch { FileHandle.standardError.write(Data("Updates off: \(error)\n".utf8)) }
+        do { try updater.start() } catch { off = error.localizedDescription; FileHandle.standardError.write(Data("Updates off: \(error)\n".utf8)) }
     }
 
     private static func removeEmptyLeftovers() {
@@ -84,6 +85,7 @@ private final class Driver: SPUStandardUserDriver {
     func checkAsked(_ r: ControlReply) {
         // Asking again in a minute could not help: this session ends with the person's answer in that window.
         if offered { check(); return r.end("error", "\(name) already offers an update; its window is in front now.") }
+        if let off { return r.end("error", "Updates are off (Sparkle did not start: \(off))") }
         guard asked == nil, updater.sessionInProgress == false, updater.canCheckForUpdates else {
             // «busy»: the command asks again a few times (right after a launch Sparkle's own first check runs).
             return r.end("busy", "An update is already being checked or installed; try again in a minute.")
