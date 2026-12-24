@@ -926,13 +926,13 @@ function normalizeSlav(par, lang) {
     }
 
     // a currency sign before the number: $20, € 5
-    var preUnit = null;
+    var preUnit = null, signAt = i;
     if (/^[$€£₴₽]$/.test(tok) && isNum(skipSp(i + 1))) { preUnit = U[tok]; i = skipSp(i + 1); tok = t[i]; }
 
     if (!isNum(i)) { emit(tok); i++; continue; }
 
     // ---- a number starts at i
-    var start = i, forceGen = t.__forceGen === i;
+    var start = i, forceGen = t.__forceGen === signAt;
     // glued to Latin letters (M3, MP3, GPT-4, 5G, iOS17): leave as written
     if ((i > 0 && isWord(i - 1) && LATIN.test(t[i - 1])) || (isWord(i + 1) && LATIN.test(t[i + 1])) ||
       (t[i - 1] == '-' && isWord(i - 2) && LATIN.test(t[i - 2]))) { emit(tok); i++; continue; }
@@ -959,7 +959,7 @@ function normalizeSlav(par, lang) {
       i = j2 + 4; continue;
     }
     var n = parseInt(str, 10);
-    var pcRaw = prepCase(lang, prevWord(start), restAfter(start));
+    var pcRaw = prepCase(lang, prevWord(signAt), restAfter(start));     // «от $5»: the word before the sign
     var pc = forceGen ? GEN : pcRaw;
     var c0 = pc == 'po' ? (n % 10 == 1 && n % 100 != 11 ? DAT : NOM) : (pc == null ? NOM : pc);
 
@@ -1293,6 +1293,27 @@ function abbrForm(lang, forms, before) {
   return forms[c];
 }
 
+// Forms of reports in English letters or signs, brought to what the number step knows: $5M was read without its dollars,
+// 2026-12-24 as «две тысячи двадцать шесть — двенадцать…», 2.5 раза as «два точка пять» (2026-12-24)
+var BIG = { k: 0, m: 1, b: 2, thousand: 0, million: 1, billion: 2, bn: 2 };
+var COUNTED_AFTER = {
+  ru: /^\s+(раза?|час(а|ов)?|минут[ыа]?|секунд[ыа]?|миллисекунд[ыа]?|д(ень|ня|ней)|недел[ьия]|месяц(а|ев)?|год(а|ов)?|лет|тысяч[аи]?|миллион(а|ов)?|миллиард(а|ов)?|балл(а|ов)?|процент(а|ов)?|пункт(а|ов)?|литр(а|ов)?|метр(а|ов)?|километр(а|ов)?|грамм(а|ов)?|килограмм(а|ов)?|тонн[ыа]?|доллар(а|ов)?|гривн[аы]|гривен|рубл(ь|я|ей))(?![\p{L}\d])/u,
+  uk: /^\s+(рази?|годин[аи]?|хвилин[аи]?|секунд[аи]?|мілісекунд[аи]?|д(ень|ні|ня|нів)|тиж(день|ні|ня|нів)|місяц[іьяів]+|рок(и|у|ів)|рік|тисяч[аі]?|мільйон(а|и|ів)?|мільярд(а|и|ів)?|бал(а|и|ів)?|відсотк(а|и|ів)|пункт(а|и|ів)?|літр(а|и|ів)?|метр(а|и|ів)?|кілометр(а|и|ів)?|грам(а|и|ів)?|кілограм(а|и|ів)?|тонн[аи]?|долар(а|и|ів)?|гривн[яі]|гривень)(?![\p{L}\d])/u
+};
+function reportForms(par, lang) {
+  if (!/\d/.test(par)) return par;
+  par = par.replace(/(^|[^\d\p{L}.–-])((?:19|20)\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![\d\p{L}]|-\d)/gu, '$1$4.$3.$2');
+  par = par.replace(/([$€£₴₽]\s?\d+(?:[.,]\d+)*)\s?(k|K|M|m|B|b|bn|thousand|million|billion)(?![\p{L}\d])/gu, function (m, a, x) {
+    return a + ' ' + (lang == 'uk' ? ['тис', 'млн', 'млрд'] : ['тыс', 'млн', 'млрд'])[BIG[x.toLowerCase()]];
+  });
+  par = par.replace(/([$€£₴₽]\s?\d{1,3}(?:,\d{3})+|[$€£₴₽]\s?\d+)\.(\d{1,2})(?!\d|\.\d)/g, function (m, a, c) { return a.replace(/,/g, '') + ',' + c; });
+  par = par.replace(/(^|[^\d.,\p{L}])(\d{1,3})\.(\d{1,2})(?=\s+\p{L})/gu, function (m, a, x, y, off, src) {
+    return COUNTED_AFTER[lang].test(src.slice(off + m.length)) && !/(?:^|[^\p{L}])(?:(?:верси|версі|пункт|глав|раздел|розділ)\p{L}*|v|п|гл)\.?\s*$/iu.test(src.slice(0, off) + a) &&
+      !(y.length == 2 && /^\s+дня(?!\p{L})/u.test(src.slice(off + m.length))) ? a + x + ',' + y : m;
+  });
+  return par.replace(/(^|[^\d\s])(\s+|^)–(?=\d)/g, '$1$2−');     // «изменение –12%»: a minus typed as a dash
+}
+
 function prepare(par, lang) {
   par = clean(par);
   if (lang == 'ru' || lang == 'uk') {
@@ -1307,6 +1328,7 @@ function prepare(par, lang) {
         return w + (/\.$/.test(m) && r[0].source.indexOf('(?=') < 0 && /^\s*(\p{Lu}\p{Ll}|$)/u.test(after) ? '.' : '');
       });
     });
+    par = reportForms(par, lang);
     try { par = normalizeSlav(par, lang); } catch (e) { warn('text step failed on «' + par.slice(0, 60) + '»: ' + e); }
     par = applyPronPost(par, lang);
   }
@@ -1504,6 +1526,7 @@ function render(voiceId, rate, pitch, textPath, wavPath) {
   if (err) { rm(caf); return err; }
   var r = sh('/usr/bin/afconvert', ['-f', 'WAVE', '-d', 'LEI16@48000', '-c', '1', caf, wavPath]);
   rm(caf);
+  if (r[0] != 0) rm(wavPath);    // half a part (a full disk) must not be joined as a whole one
   return r[0] == 0 ? '' : 'afconvert: ' + r[1].trim();
 }
 function worker(jobsPath) {
@@ -1748,6 +1771,7 @@ function run(argv) {
     else a.file = x;
   }
   if (/^zh$/i.test(a.l)) a.l = 'zh-Hans';     // the voices are named by script
+  else if (/^[a-z]{2,3}([-_][a-z]{2})?$/i.test(a.l)) a.l = a.l.slice(0, 3).replace(/[-_]/, '').toLowerCase().replace(/^ua$/, 'uk');     // ru-RU, UA: read without the number step, or by an English voice
   if (a.L !== null) { listVoices(a.L); return; }
   if (!a.file) die(USAGE);
   var num = function (s) { s = String(s).replace(',', '.'); return /^\d*\.?\d+$/.test(s) ? parseFloat(s) : NaN; };   // «1,5» was read as 1
@@ -1807,6 +1831,7 @@ function run(argv) {
   fmt = (fmt || (ffmpeg ? 'mp3' : 'm4a')).toLowerCase();
   if (['mp3', 'm4a', 'wav', 'aiff'].indexOf(fmt) < 0) die('format ' + fmt + ': mp3, m4a, wav or aiff');
   if (fmt == 'mp3' && !ffmpeg) die('mp3 needs ffmpeg (brew install ffmpeg); m4a works without it: -f m4a');
+  name = name.replace(/[\/:]/g, ' ').trim();     // a name, not a way into another folder
   dir = $(dir).stringByExpandingTildeInPath.js;
   FM.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, true, $(), null);
   if (!name) {
