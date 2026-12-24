@@ -535,7 +535,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
             .filter { $0.lastPathComponent.hasPrefix("Text, not opened") }
     }
     func bringBackSafely() {
-        let d = UserDefaults.standard, key = "startsBroken", broken = d.integer(forKey: key)
+        let d = UserDefaults.standard, key = "startsBroken", broken = d.integer(forKey: key)   // nosemgrep (the name of a settings key, not a secret)
         if broken >= 2, FileManager.default.fileExists(atPath: Self.kept.path) {
             let n = Self.setAside.count, aside = Self.kept.deletingLastPathComponent().appendingPathComponent("Text, not opened\(n > 0 ? " \(n + 1)" : "").txt")
             if (try? FileManager.default.moveItem(at: Self.kept, to: aside)) != nil {
