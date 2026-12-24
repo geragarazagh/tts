@@ -1096,11 +1096,11 @@ function normalizeSlav(par, lang) {
       if (pcRaw == ACC ? nc == PREP || nc == INS : nc != null) c1 = nc;
     }
     if (pcRaw == null && !forceGen && c1 == NOM) {     // нет 5 рублей, не было 5 книг
-      var pw1 = isSp(start - 1) && isWord(start - 2) ? t[start - 2].toLowerCase() : null, pw2 = null;
-      if (pw1) pw2 = isSp(start - 3) && isWord(start - 4) ? t[start - 4].toLowerCase() : null;
+      var pw1 = isSp(signAt - 1) && isWord(signAt - 2) ? t[signAt - 2].toLowerCase() : null, pw2 = null;
+      if (pw1) pw2 = isSp(signAt - 3) && isWord(signAt - 4) ? t[signAt - 4].toLowerCase() : null;
       if (NOUNCASE[lang].neg[pw1] || (pw2 == 'не' && NOUNCASE[lang].neg2[pw1])) c1 = GEN;
     }
-    if (unit) gnd = unit[0];
+    if (unit) gnd = (preUnit && nextTok && MULT[lang][nextTok] ? UNITS[lang][nextTok] : unit)[0];     // $2 тыс.: две тысячи
     else if (noun && !PREPS[lang][nounL]) gnd = guessGender(lang, noun, n, c1);
     else {     // no noun after: one before agrees, when the number is not governed by a preposition
       // not a count: a label («часть 2»), a list marker («личностей 1) Отличный…», which clean() has
@@ -1295,26 +1295,27 @@ function abbrForm(lang, forms, before) {
 
 // Forms of reports in English letters or signs, brought to what the number step knows: $5M was read without its dollars,
 // 2026-12-24 as «две тысячи двадцать шесть — двенадцать…», 2.5 раза as «два точка пять» (2026-12-24)
-var BIG = { k: 0, m: 1, b: 2, thousand: 0, million: 1, billion: 2, bn: 2 };
+var BIG = { k: 0, m: 1, b: 2, thousand: 0, million: 1, billion: 2, bn: 2, mn: 1 };
 var COUNTED_AFTER = {
-  ru: /^\s+(раза?|час(а|ов)?|минут[ыа]?|секунд[ыа]?|миллисекунд[ыа]?|д(ень|ня|ней)|недел[ьия]|месяц(а|ев)?|год(а|ов)?|лет|тысяч[аи]?|миллион(а|ов)?|миллиард(а|ов)?|балл(а|ов)?|процент(а|ов)?|пункт(а|ов)?|литр(а|ов)?|метр(а|ов)?|километр(а|ов)?|грамм(а|ов)?|килограмм(а|ов)?|тонн[ыа]?|доллар(а|ов)?|гривн[аы]|гривен|рубл(ь|я|ей))(?![\p{L}\d])/u,
-  uk: /^\s+(рази?|годин[аи]?|хвилин[аи]?|секунд[аи]?|мілісекунд[аи]?|д(ень|ні|ня|нів)|тиж(день|ні|ня|нів)|місяц[іьяів]+|рок(и|у|ів)|рік|тисяч[аі]?|мільйон(а|и|ів)?|мільярд(а|и|ів)?|бал(а|и|ів)?|відсотк(а|и|ів)|пункт(а|и|ів)?|літр(а|и|ів)?|метр(а|и|ів)?|кілометр(а|и|ів)?|грам(а|и|ів)?|кілограм(а|и|ів)?|тонн[аи]?|долар(а|и|ів)?|гривн[яі]|гривень)(?![\p{L}\d])/u
+  ru: /^\s+(раза?|сут(ки|ок)|градус(а|ов)?|евро|копе(йка|йки|ек)|час(а|ов)?|минут[ыа]?|секунд[ыа]?|миллисекунд[ыа]?|д(ень|ня|ней)|недел[ьия]|месяц(а|ев)?|год(а|ов)?|лет|тысяч[аи]?|миллион(а|ов)?|миллиард(а|ов)?|балл(а|ов)?|процент(а|ов)?|пункт(а|ов)?|литр(а|ов)?|метр(а|ов)?|километр(а|ов)?|грамм(а|ов)?|килограмм(а|ов)?|тонн[ыа]?|доллар(а|ов)?|гривн[аы]|гривен|рубл(ь|я|ей))(?![\p{L}\d])/u,
+  uk: /^\s+(раз(и|а|ів)?|доб[аиу]?|діб|градус(а|и|ів)?|євро|копі(йка|йки|йок)|годин[аи]?|хвилин[аи]?|секунд[аи]?|мілісекунд[аи]?|д(ень|ні|ня|нів)|тиж(день|ні|ня|нів)|місяц[іьяів]+|рок(и|у|ів)|рік|тисяч[аі]?|мільйон(а|и|ів)?|мільярд(а|и|ів)?|бал(а|и|ів)?|відсотк(а|и|ів)|пункт(а|и|ів)?|літр(а|и|ів)?|метр(а|и|ів)?|кілометр(а|и|ів)?|грам(а|и|ів)?|кілограм(а|и|ів)?|тонн[аи]?|долар(а|и|ів)?|гривн[яі]|гривень)(?![\p{L}\d])/u
 };
 function reportForms(par, lang) {
   if (!/\d/.test(par)) return par;
   par = par.replace(/(^|[^\d\p{L}.–-])((?:19|20)\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:T(?=\d\d:\d\d)|(?![\d\p{L}]|-\d))/gu, function (m, a, y, mo, d) { return a + d + '.' + mo + '.' + y + (/T$/.test(m) ? ' ' : ''); });
-  par = par.replace(/([$€£₴₽]\s?\d+(?:[.,]\d+)*)\s?(k|K|M|m|B|b|bn|thousand|million|billion)(?![\p{L}\d])/gu, function (m, a, x) {
-    return a + ' ' + (lang == 'uk' ? ['тис', 'млн', 'млрд'] : ['тыс', 'млн', 'млрд'])[BIG[x.toLowerCase()]];
+  par = par.replace(/([$€£₴₽]\s?\d+(?:[.,]\d+)*)((?:k|K|M|m|B|b|bn|mn)(?![\p{L}\d]|-\p{L})|\s?(?:[Tt]housand|[Mm]illion|[Bb]illion)(?![\p{L}\d]))/gu, function (m, a, x) {
+    return a + ' ' + (lang == 'uk' ? ['тис', 'млн', 'млрд'] : ['тыс', 'млн', 'млрд'])[BIG[x.trim().toLowerCase()]];
   });
   par = par.replace(/([$€£₴₽]\s?\d{1,3}(?:,\d{3})+|[$€£₴₽]\s?\d+)\.(\d{1,2})(?!\d|\.\d)/g, function (m, a, c) { return a.replace(/,/g, '') + ',' + c; });
-  par = par.replace(/(^|[^\d.,\p{L}])(\d{1,3})\.(\d{1,2})(\s?[–-]\s?|\s+(?:до|и|или|і|або|чи)\s+)(\d{1,3}\.\d{1,2})(?=\s+\p{L})/gu, function (m, a, x, y, mid, z, off, src) {
+  par = par.replace(/(^|[^\d.,\p{L}])(\d{1,3})\.(\d{1,2})(\s?[–-]\s?|\s+(?:до|и|или|і|або|чи)\s+)(\d{1,3}(?:\.\d{1,2})?)(?=\s+\p{L})/gu, function (m, a, x, y, mid, z, off, src) {
     return COUNTED_AFTER[lang].test(src.slice(off + m.length)) ? a + x + ',' + y + mid + z : m;     // «от 1.5 до 2.5 часа»: the second below
   });
   par = par.replace(/(^|[^\d.,\p{L}])(\d{1,3})\.(\d{1,2})(?=\s+\p{L})/gu, function (m, a, x, y, off, src) {
     return COUNTED_AFTER[lang].test(src.slice(off + m.length)) && !/(?:^|[^\p{L}])(?:(?:верси|версі|пункт|глав|раздел|розділ)\p{L}*|v|п|гл)\.?\s*$/iu.test(src.slice(0, off) + a) &&
-      !(y.length == 2 && /^\s+дня(?!\p{L})/u.test(src.slice(off + m.length))) ? a + x + ',' + y : m;
+      !/[A-Za-z]\s*$/.test(src.slice(0, off) + a) &&
+      !(y.length == 2 && +x < 25 && /^\s+(дня|час|годин)/u.test(src.slice(off + m.length))) ? a + x + ',' + y : m;
   });
-  return par.replace(/(^|[^\d\s])(\s+|^)–(?=\d)/g, '$1$2−');     // «изменение –12%»: a minus typed as a dash
+  return par.replace(/(^|[^\d\s%°CС])(\s+|^)–(?=\d+(?:[.,]\d+)?\s?[%°])/g, '$1$2−');     // «изменение –12%»: a minus typed as a dash; «10% –20%» is a range
 }
 
 function prepare(par, lang) {
@@ -1774,7 +1775,8 @@ function run(argv) {
     else a.file = x;
   }
   if (/^zh$/i.test(a.l)) a.l = 'zh-Hans';     // the voices are named by script
-  else if (/^[a-z]{2,3}([-_][a-z]{2})?$/i.test(a.l)) a.l = a.l.slice(0, 3).replace(/[-_]/, '').toLowerCase().replace(/^ua$/, 'uk');     // ru-RU, UA: read without the number step, or by an English voice
+  else if (/^zh[-_](cn|sg|tw|hk)$/i.test(a.l)) a.l = /(tw|hk)$/i.test(a.l) ? 'zh-Hant' : 'zh-Hans';
+  else if (/^[a-z]{2,3}([-_][a-z]{2})?$/i.test(a.l)) a.l = a.l.slice(0, 3).replace(/[-_]/, '').toLowerCase().replace(/^(ua|ukr)$/, 'uk').replace(/^rus$/, 'ru');     // ru-RU, UA: read without the number step, or by an English voice
   if (a.L !== null) { listVoices(a.L); return; }
   if (!a.file) die(USAGE);
   var num = function (s) { s = String(s).replace(',', '.'); return /^\d*\.?\d+$/.test(s) ? parseFloat(s) : NaN; };   // «1,5» was read as 1
