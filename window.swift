@@ -51,26 +51,26 @@ final class TextView: NSTextView {
 
     override func cancelOperation(_ s: Any?) { window?.makeFirstResponder(owner?.root) }
 
+    /// Play from Here, then the system's menu, whole (textmenu.swift). Over a big selection only our own items: AppKit reads all of it for
+    /// theirs. No Speech: this app is what speaks here.
     override func menu(for event: NSEvent) -> NSMenu? {
-        let m = NSMenu()
-        m.allowsContextMenuPlugIns = false
-        if #available(macOS 15.2, *) { m.automaticallyInsertsWritingToolsItems = false }
-        let sel = selectedRange().length > 0
-        if sel {
-            m.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: ""))
-            m.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: ""))
+        var own: [NSMenuItem] = []
+        if !string.isEmpty, let owner { own = [owner.playItem(at: characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))), .separator()] }
+        let big = selectedRange().length > 10_000
+        let system = big ? nil : super.menu(for: TextMenu.event(event, onSelectionOf: self))
+        for i in system?.items ?? [] where i.submenu?.items.contains(where: { $0.action == #selector(NSTextView.startSpeaking(_:)) }) == true { system?.removeItem(i) }
+        let m = TextMenu.menu(for: self, own: own, canPaste: NSPasteboard.general.string(forType: .string) != nil, system: system)
+        if big { m?.allowsContextMenuPlugIns = false; if #available(macOS 15.2, *) { m?.automaticallyInsertsWritingToolsItems = false } }
+        return m
+    }
+
+    /// AppKit lays the whole selection out at every change of it to place the Writing Tools button.
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        if #available(macOS 15.0, *) {
+            let want: NSWritingToolsBehavior = ranges.contains { $0.rangeValue.length > 10_000 } ? .none : .limited
+            if writingToolsBehavior != want { writingToolsBehavior = want }
         }
-        if NSPasteboard.general.string(forType: .string) != nil {
-            m.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: ""))
-        }
-        if !string.isEmpty, selectedRange().length < (string as NSString).length {
-            m.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: ""))
-        }
-        for item in m.items { item.target = self }
-        if !string.isEmpty, let owner {
-            return owner.textView(self, menu: m, for: event, at: characterIndexForInsertion(at: convert(event.locationInWindow, from: nil)))
-        }
-        return m.items.isEmpty ? nil : m
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
     }
 
     override func draw(_ r: NSRect) {
@@ -338,7 +338,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
-        if #available(macOS 15.0, *) { textView.writingToolsBehavior = .none }
+        if #available(macOS 15.0, *) { textView.writingToolsBehavior = .limited; textView.allowedWritingToolsResultOptions = .plainText }
         textView.registerForDraggedTypes([.fileURL])
         scroll.documentView = textView
         scroll.onScroll = { [weak self] in self?.away = true }
@@ -804,26 +804,38 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
     func open(_ url: URL) {
         // From Finder or the Dock under the sheet of a save: another text would end it.
         if saving != nil { openAfterSave = url; return }
-        if let t = read(url) {
-            // As a paste over the whole text, so ⌘Z brings back what stood there.
-            let all = NSRange(location: 0, length: textView.textStorage?.length ?? 0)
-            textView.breakUndoCoalescing()
-            if textView.shouldChangeText(in: all, replacementString: t) {
-                textView.textStorage?.beginEditing()   // one edit: the directions of its paragraphs are set at its end
-                textView.textStorage?.replaceCharacters(in: all, with: t)
-                textView.textStorage?.setAttributes(textView.typingAttributes, range: NSRange(location: 0, length: textView.textStorage?.length ?? 0))
-                textView.textStorage?.endEditing()
-                textView.didChangeText()
-            }
-            textView.setSelectedRange(NSRange(location: 0, length: 0))
-            textView.scrollToBeginningOfDocument(nil)
-            name(url.deletingPathExtension().lastPathComponent, url.lastPathComponent)
-            makeFirstResponder(root)
-            plan = nil
-            schedulePlan(after: 0)
-            refreshControls()
-            textView.needsDisplay = true
+        if let t = read(url) { put(t, name: url.deletingPathExtension().lastPathComponent, file: url.lastPathComponent) }
+    }
+
+    /// The Services menu of any app: the text chosen there in place of the one here, read at once. Not under a save.
+    func readAloud(_ text: String) -> Bool {
+        guard saving == nil else { return false }
+        put(TextImport.stripBidiControls(text), name: nil, file: nil)
+        guard hasText else { return false }
+        playFrom = nil
+        if !player.isPlaying, !playWhenPlanned { togglePlay() }
+        return true
+    }
+
+    private func put(_ t: String, name title: String?, file: String?) {
+        // As a paste over the whole text, so ⌘Z brings back what stood there.
+        let all = NSRange(location: 0, length: textView.textStorage?.length ?? 0)
+        textView.breakUndoCoalescing()
+        if textView.shouldChangeText(in: all, replacementString: t) {
+            textView.textStorage?.beginEditing()   // one edit: the directions of its paragraphs are set at its end
+            textView.textStorage?.replaceCharacters(in: all, with: t)
+            textView.textStorage?.setAttributes(textView.typingAttributes, range: NSRange(location: 0, length: textView.textStorage?.length ?? 0))
+            textView.textStorage?.endEditing()
+            textView.didChangeText()
         }
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        textView.scrollToBeginningOfDocument(nil)
+        if let title, let file { name(title, file) } else { fileName = nil; self.title = "TTS" }
+        makeFirstResponder(root)
+        plan = nil
+        schedulePlan(after: 0)
+        refreshControls()
+        textView.needsDisplay = true
     }
 
     func hasFiles(_ s: NSDraggingInfo) -> Bool {
@@ -922,16 +934,11 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         togglePlay()
     }
 
-    func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
-        // AppKit may hand over the same menu again, with the item in it already
-        let old = menu.indexOfItem(withTarget: self, andAction: #selector(playFromHere(_:)))
-        if old >= 0 { menu.item(at: old)?.representedObject = charIndex; return menu }
+    func playItem(at character: Int) -> NSMenuItem {
         let i = NSMenuItem(title: L("Play from Here"), action: #selector(playFromHere(_:)), keyEquivalent: "")
         i.target = self
-        i.representedObject = charIndex
-        menu.insertItem(i, at: 0)
-        menu.insertItem(.separator(), at: 1)
-        return menu
+        i.representedObject = character
+        return i
     }
 
     private func stopAll() {

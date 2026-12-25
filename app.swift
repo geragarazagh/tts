@@ -49,6 +49,7 @@ import UniformTypeIdentifiers
         window.bringBackSafely()   // before a file it is opened with: ⌘Z then gives the kept text back
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        NSApp.servicesProvider = self
         _ = Updates.shared
         if let pending = pendingOpen { window.open(pending); pendingOpen = nil }
         Control.shared.handle = { [weak self] line, r in
@@ -66,6 +67,14 @@ import UniformTypeIdentifiers
     func application(_ sender: NSApplication, open urls: [URL]) {
         guard let u = urls.first else { return }
         if let w = window { w.open(u); w.makeKeyAndOrderFront(nil) } else { pendingOpen = u }
+    }
+
+    /// «Read Selection in TTS» in the Services menu of every app. It comes by a pasteboard of its own: what the person had copied stays copied.
+    @objc(readSelection:userData:error:)
+    func readSelection(_ board: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        guard let w = window, let s = board.string(forType: .string), !s.isEmpty, w.readAloud(s) else { NSSound.beep(); return }
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
