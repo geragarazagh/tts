@@ -45,29 +45,27 @@ final class TextScroll: NSScrollView {
     override func scrollWheel(with e: NSEvent) { if e.scrollingDeltaY != 0 { onScroll?() }; super.scrollWheel(with: e) }
 }
 
-final class TextView: NSTextView {
+final class TextView: WritingTextView {
     weak var owner: MainWindow?
     var placeholder = ""
 
     override func cancelOperation(_ s: Any?) { window?.makeFirstResponder(owner?.root) }
 
-    /// Play from Here, then the system's menu, whole (textmenu.swift). Over a big selection only our own items: AppKit reads all of it for
-    /// theirs. No Speech: this app is what speaks here.
+    /// Play from Here, then the system's menu, whole (textmenu.swift). No Speech: this app is what speaks here.
     override func menu(for event: NSEvent) -> NSMenu? {
         var own: [NSMenuItem] = []
         if !string.isEmpty, let owner { own = [owner.playItem(at: characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))), .separator()] }
-        let big = selectedRange().length > 10_000
-        let system = big ? nil : super.menu(for: TextMenu.event(event, onSelectionOf: self))
-        for i in system?.items ?? [] where i.submenu?.items.contains(where: { $0.action == #selector(NSTextView.startSpeaking(_:)) }) == true { system?.removeItem(i) }
-        let m = TextMenu.menu(for: self, own: own, canPaste: NSPasteboard.general.string(forType: .string) != nil, system: system)
-        if big { m?.allowsContextMenuPlugIns = false; if #available(macOS 15.2, *) { m?.automaticallyInsertsWritingToolsItems = false } }
-        return m
+        return TextMenu.menu(for: self, event, own: own, canPaste: NSPasteboard.general.string(forType: .string) != nil) {
+            let m = super.menu(for: $0)
+            for i in m?.items ?? [] where i.submenu?.items.contains(where: { $0.action == #selector(NSTextView.startSpeaking(_:)) }) == true { m?.removeItem(i) }
+            return m
+        }
     }
 
     /// AppKit lays the whole selection out at every change of it to place the Writing Tools button.
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         if #available(macOS 15.0, *) {
-            let want: NSWritingToolsBehavior = ranges.contains { $0.rangeValue.length > 10_000 } ? .none : .limited
+            let want: NSWritingToolsBehavior = TextMenu.big(ranges) ? .none : .limited
             if writingToolsBehavior != want { writingToolsBehavior = want }
         }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
@@ -99,9 +97,12 @@ final class TextView: NSTextView {
             return
         }
         guard let raw = NSPasteboard.general.string(forType: .string) else { pasteAsPlainText(s); return }
+        insertText(Self.plain(raw), replacementRange: selectedRange())
+    }
+
+    static func plain(_ raw: String) -> String {
         let t = TextImport.stripBidiControls(raw)
-        let out = t.utf16.count <= 200_000 && TextImport.looksLikeMarkdown(t) ? TextImport.tidy(TextImport.markdown(t)) : t
-        insertText(out, replacementRange: selectedRange())
+        return t.utf16.count <= 200_000 && TextImport.looksLikeMarkdown(t) ? TextImport.tidy(TextImport.markdown(t)) : t
     }
 
     // The same for text dropped or brought by a service: AppKit reads every pasteboard into the text here.
@@ -338,6 +339,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
+        textView.takeSwitches()
         if #available(macOS 15.0, *) { textView.writingToolsBehavior = .limited; textView.allowedWritingToolsResultOptions = .plainText }
         textView.registerForDraggedTypes([.fileURL])
         scroll.documentView = textView
@@ -807,12 +809,14 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         if let t = read(url) { put(t, name: url.deletingPathExtension().lastPathComponent, file: url.lastPathComponent) }
     }
 
-    /// The Services menu of any app: the text chosen there in place of the one here, read at once. Not under a save.
+    /// The Services menu of any app: the text chosen there in place of the one here, as an opened file's (⌘Z brings that back), read at
+    /// once. Chosen in this very text: read from there, and the text stays. Not under a save, and nothing to read changes nothing.
     func readAloud(_ text: String) -> Bool {
-        guard saving == nil else { return false }
-        put(TextImport.stripBidiControls(text), name: nil, file: nil)
-        guard hasText else { return false }
-        playFrom = nil
+        let t = TextView.plain(text)
+        guard saving == nil, t.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted) != nil else { return false }
+        let r = textView.selectedRange()
+        if NSApp.isActive, r.length > 0, textView.textStorage?.mutableString.substring(with: r) == text { playFromHere(nil); return true }
+        put(t, name: nil, file: nil)
         if !player.isPlaying, !playWhenPlanned { togglePlay() }
         return true
     }
