@@ -13,10 +13,32 @@ struct Part {
     let length: Int                 // cached UTF-16 length (O(1) on bridged NSString, avoids String.count scans in slot())
     let join: String                // what follows it: "par" (its paragraph ends), "sent" (a sentence ends) or "cut"
                                     // (a sentence over maxPart cut at a comma); `tts` decides (joinOf)
+    let seconds: Double             // how long it will sound at 1x, reckoned (Self.seconds)
     var paragraphEnd: Bool { join == "par" }
 
     init(from: Int, to: Int, lang: String, text: String, join: String) {
         self.from = from; self.to = to; self.lang = lang; self.text = text; self.length = text.utf16.count; self.join = join
+        seconds = Self.seconds(text, lang)
+    }
+
+    /// The pause after it at 1x until the voice's own is known (`tts`, pauseOf and gapOf).
+    var usualGap: Double { join == "par" ? 0.46 : join == "cut" ? 0.20 : 0.35 }
+
+    /// Measured 2026-12-26 on nineteen texts in eight languages spoken whole, less the pauses between sentences: 0.055 s a character
+    /// in every language but the Ukrainian of Lesya (0.075), at any speed the same divided by it. A capital inside an
+    /// abbreviation is said as a letter's name, a sign («/», «_», «=») as a word: 0.3 and 0.55 s more. Russian, Ukrainian and
+    /// English come out within 4 % of their real length, French, Italian and Polish within 11 %.
+    private static func seconds(_ text: String, _ lang: String) -> Double {
+        var n = 0, capitals = 0, signs = 0, run = 0
+        for c in text.utf16 {
+            n += 1
+            if c >= 0x41, c <= 0x5A { run += 1; capitals += run == 1 ? 0 : run == 2 ? 2 : 1 } else { run = 0 }
+            switch c {
+            case 0x23...0x26, 0x2A, 0x2B, 0x2F, 0x3C...0x3E, 0x40, 0x5C, 0x5E...0x60, 0x7B...0x7E: signs += 1   // # $ % & * + / < = > @ \ ^ _ ` { | } ~
+            default: break
+            }
+        }
+        return Double(n) * (lang == "uk" ? 0.075 : 0.055) + Double(capitals) * 0.3 + Double(signs) * 0.55
     }
 }
 
@@ -33,6 +55,8 @@ struct Plan {
     var chars: [String: Int] = [:]  // characters per language
     /// The language most of the text is in: the voice list shows its voices.
     var main: String? { chars.max { $0.value < $1.value }?.key }
+    /// How long the first `count` sentences will sound at 1x, their pauses included; at a speed, divided by it.
+    func seconds(first count: Int) -> Double { parts.prefix(count).reduce(0) { $0 + $1.seconds + $1.usualGap } }
     var langs: [String] { chars.keys.sorted { chars[$0]! > chars[$1]! } }
 
     init(text: String = "", version: UInt64 = 0) { self.text = text; self.version = version }
@@ -107,7 +131,7 @@ enum Speed {
     private var poll: Timer?
     private let usedVoices: Set<String>
     private(set) var doneCount = 0
-    private var pendingChars: Int
+    private var pendingSeconds: Double      // reckoned, at 1x
     private var cachedTotalGap: Int?
 
     init(plan: Plan, voices: [String: String], speed: Double) throws {
@@ -116,7 +140,7 @@ enum Speed {
         tries = Array(repeating: 0, count: plan.parts.count)
         let fallback = voices.values.first ?? ""
         usedVoices = Set(plan.parts.map { voices[$0.lang] ?? fallback })
-        pendingChars = plan.parts.reduce(0) { $0 + $1.length }
+        pendingSeconds = plan.parts.reduce(0) { $0 + $1.seconds }
         store = try PCMFile()
     }
 
@@ -134,7 +158,7 @@ enum Speed {
     func retryFailed() {
         for p in parts.indices where isFailed(p) {
             states[p] = .none; tries[p] = 0
-            pendingChars += parts[p].length; doneCount -= 1
+            pendingSeconds += parts[p].seconds; doneCount -= 1
             cachedTotalGap = nil; reported = false
         }
     }
@@ -156,31 +180,30 @@ enum Speed {
     /// Whether the pause after a part is known (the voice's usual one comes a moment after the speech starts).
     func gapKnown(after p: Int) -> Bool { p >= parts.count - 1 || joins[voice(of: p)] != nil }
 
-    /// A part's speech plus the pause after it: exact once spoken, else estimated from the characters.
+    /// A part's speech plus the pause after it: exact once spoken, else reckoned (Part.seconds).
     func slot(_ p: Int) -> Int {
         if case .done(_, let n) = states[p] { return n + gap(after: p) }
         if isFailed(p) { return 0 }
-        return Int(Double(parts[p].length) * secondsPerChar * Double(Self.rate)) + gap(after: p)
+        return Int(parts[p].seconds * pace * Double(Self.rate)) + gap(after: p)
     }
 
     private var totalGap: Int {
         if let g = cachedTotalGap { return g }
         var sum = 0
-        for p in 0..<max(0, parts.count - 1) where !isFailed(p) { sum += gap(after: p) }
+        for p in 0..<max(0, parts.count - 1) where !isFailed(p) { sum += gapKnown(after: p) ? gap(after: p) : Int(parts[p].usualGap / speed * Double(Self.rate)) }
         cachedTotalGap = sum
         return sum
     }
 
     /// Estimated total length of the speech in frames, O(1) once gaps are cached.
     var totalFrames: Int {
-        spokenFrames + Int(Double(pendingChars) * secondsPerChar * Double(Self.rate)) + totalGap
+        spokenFrames + Int(max(0, pendingSeconds) * pace * Double(Self.rate)) + totalGap
     }
 
-    /// Seconds of speech per character at this speed, measured on what is spoken (about 0.06 s at 1x: 990
-    /// characters a minute, measured 2026-11-10).
-    private var spokenFrames = 0, spokenChars = 0
-    private var secondsPerChar: Double {
-        spokenChars > 200 ? Double(spokenFrames) / Double(Self.rate) / Double(spokenChars) : 0.0606 / speed
+    /// What a reckoned second takes at this speed: by what is already spoken, once that is some twelve seconds.
+    private var spokenFrames = 0, spokenSeconds = 0.0
+    private var pace: Double {
+        spokenSeconds > 12 ? Double(spokenFrames) / Double(Self.rate) / spokenSeconds : 1 / speed
     }
 
     /// Where every part's speech lies in the file and the pause after it, once all are spoken (for the MP3).
@@ -329,7 +352,7 @@ enum Speed {
                     self.states[p] = .none
                 } else {
                     self.states[p] = .failed(err)
-                    self.pendingChars -= self.parts[p].length
+                    self.pendingSeconds -= self.parts[p].seconds
                     self.doneCount += 1
                     self.cachedTotalGap = nil
                     if !self.reported { self.reported = true; self.onError?("«\(self.parts[p].text.prefix(80))»\n\(err)") }
@@ -338,13 +361,13 @@ enum Speed {
                 r.finish()
                 do {
                     let off = try self.store.append(r)
-                    self.spokenFrames += r.frames; self.spokenChars += self.parts[p].length
-                    self.pendingChars -= self.parts[p].length
+                    self.spokenFrames += r.frames; self.spokenSeconds += self.parts[p].seconds
+                    self.pendingSeconds -= self.parts[p].seconds
                     self.doneCount += 1
                     self.states[p] = .done(offset: off, frames: r.frames)
                 } catch {
                     self.states[p] = .failed("\(error)")
-                    self.pendingChars -= self.parts[p].length
+                    self.pendingSeconds -= self.parts[p].seconds
                     self.doneCount += 1
                     self.cachedTotalGap = nil
                     if !self.reported { self.reported = true; self.onError?("\(error)") }

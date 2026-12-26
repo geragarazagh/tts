@@ -999,6 +999,7 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
                 self.speechSpeed = s
                 self.stopListening()
                 self.restartSpeech()
+                self.refreshPlayer()
             }
         }
     }
@@ -1169,6 +1170,18 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         refreshPlayer()
     }
 
+    /// Before Play: the length the text will have at the speed set, and the place an edit left it at (`resumeAt`). A second
+    /// or two after a change of the text it is not known yet, and says 0:00.
+    private var reckoned: (now: Double, total: Double) {
+        guard let plan, plan.version == textVersion, !plan.parts.isEmpty else { return (0, 0) }
+        if reckonedFor?.version != plan.version || reckonedFor?.part != resumePart || reckonedFor?.kept != (resumeAt != nil) {
+            reckonedFor = (plan.version, resumePart, resumeAt != nil, resumeAt == nil ? 0 : plan.seconds(first: resumePart),
+                           plan.seconds(first: plan.parts.count) - (plan.parts.last?.usualGap ?? 0))
+        }
+        return ((reckonedFor?.now ?? 0) / speechSpeed, (reckonedFor?.total ?? 0) / speechSpeed)
+    }
+    private var reckonedFor: (version: UInt64, part: Int, kept: Bool, now: Double, total: Double)?   // counted once a text
+
     private var shownPlaying: Bool?
     private func refreshPlayer() {
         let playing = player.isPlaying || playWhenPlanned
@@ -1188,7 +1201,8 @@ final class MainWindow: NSWindow, NSWindowDelegate, NSTextViewDelegate, NSPopove
         } else {
             // one made for a save waits for Play: the controls stay
             if pending == nil { nowPlaying.show(nil) }
-            timeLabel.stringValue = playWhenPlanned ? "–:–– / –:––" : "0:00 / 0:00"
+            let (now, total) = reckoned
+            timeLabel.stringValue = playWhenPlanned ? "–:–– / –:––" : "\(clock(now)) / \(clock(total))"
         }
         refreshHighlight()
     }
@@ -1487,8 +1501,8 @@ extension MainWindow {
             var o: [String: Any] = [
                 "speed": speechSpeed, "textSize": Double(textSize), "language": listLanguage,
                 "characters": textView.textStorage?.length ?? 0, "playing": playing, "saving": saving != nil,
-                "position": player.speech != nil ? Double(player.now) / Double(Speech.rate) : 0,
-                "duration": player.speech != nil ? Double(player.total) / Double(Speech.rate) : 0,
+                "position": player.speech != nil ? Double(player.now) / Double(Speech.rate) : reckoned.now,
+                "duration": player.speech != nil ? Double(player.total) / Double(Speech.rate) : reckoned.total,
             ]
             if let f = fileName { o["file"] = f }
             if let id = voiceMap[listLanguage], let v = Engine.shared.voices.first(where: { $0.id == id }), v.code == listLanguage {
