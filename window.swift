@@ -1554,7 +1554,7 @@ extension MainWindow {
             speedSlider.doubleValue = s
             speedValue.stringValue = Speed.text(s)
             UserDefaults.standard.set(s, forKey: "speed")
-            if speechSpeed != s { speechSpeed = s; stopListening(); restartSpeech() }
+            if speechSpeed != s { speechSpeed = s; stopListening(); restartSpeech(); refreshPlayer() }
             r.end("ok", "\(s)")
         case "size":
             switch arg {
